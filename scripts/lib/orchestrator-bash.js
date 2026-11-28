@@ -11,6 +11,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 
 const DENY = (reason) => ({ ok: false, action: "deny", reason });
 
@@ -135,23 +136,8 @@ function assessGit(tokens, options) {
       if (positionals.length > 0 && !listing) return DENY("branch creation is done with git checkout -b");
       return { ok: true, action: "allow" };
     }
-    case "checkout": {
-      if (args.some((arg) => /^-[^-]*[fB]/.test(arg) || /^--(force|orphan|overwrite-ignore)/.test(arg))) {
-        return DENY("git checkout -f and -B discard work or reset branches");
-      }
-      if (args.includes("--") || args.some((arg) => /^-[^-]*p/.test(arg) || arg === "--patch")) {
-        return { ok: true, action: "ask", reason: "git checkout that restores paths discards changes" };
-      }
-      if (!args.includes("-b") && positionals.length === 1 && positionals[0] !== "-") {
-        if (options.worktree && pathExistsInWorktree(options.worktree, positionals[0])) {
-          return { ok: true, action: "ask", reason: "git checkout of a path discards changes" };
-        }
-        if (!options.worktree) {
-          return { ok: true, action: "ask", reason: "git checkout target cannot be verified" };
-        }
-      }
-      return { ok: true, action: "allow" };
-    }
+    case "checkout":
+      return assessCheckout(args, options);
     case "merge":
       return { ok: true, action: "allow" };
     case "push":
@@ -169,6 +155,53 @@ function pathExistsInWorktree(worktree, name) {
   } catch {
     return true;
   }
+}
+
+function gitSucceeds(worktree, args) {
+  const result = spawnSync("git", ["-C", worktree, ...args], {
+    stdio: "ignore",
+    timeout: 10000,
+  });
+  return result.status === 0;
+}
+
+/**
+ * Only three checkouts are allowed: create a branch with `-b <new>`, switch to
+ * an existing local branch, or move to one commit. Any other operand or flag
+ * can restore paths or reset work. A single operand that names a worktree path
+ * restores that file, so it asks. A local branch wins over a same-named path,
+ * matching git's own resolution.
+ */
+function assessCheckout(args, options) {
+  const flags = args.filter((arg) => arg.startsWith("-"));
+  const positionals = args.filter((arg) => !arg.startsWith("-"));
+  if (flags.length === 1 && flags[0] === "-b") {
+    if (positionals.length !== 1) {
+      return DENY("git checkout -b takes one new branch name and no start point or paths");
+    }
+    return { ok: true, action: "allow" };
+  }
+  if (flags.length > 0) {
+    return DENY("git checkout flags (-f, -B, -p, --ours, --pathspec-from-file, --) can discard work");
+  }
+  if (positionals.length !== 1) {
+    return DENY("git checkout with a tree-ish and paths or several operands can discard work");
+  }
+  const [target] = positionals;
+  if (!options.worktree) return DENY("git checkout target cannot be verified without a worktree");
+  if (target === "." || target === ".." || /[*?[\]]/.test(target) || target.startsWith(":")) {
+    return DENY(`git checkout ${target} is a pathspec that can restore many files at once`);
+  }
+  if (gitSucceeds(options.worktree, ["show-ref", "--verify", "--quiet", `refs/heads/${target}`])) {
+    return { ok: true, action: "allow" };
+  }
+  if (pathExistsInWorktree(options.worktree, target)) {
+    return { ok: true, action: "ask", reason: `git checkout ${target} restores a path and discards its local changes` };
+  }
+  if (gitSucceeds(options.worktree, ["rev-parse", "--verify", "--quiet", `${target}^{commit}`])) {
+    return { ok: true, action: "allow" };
+  }
+  return DENY(`git checkout ${target} is neither a local branch nor a commit`);
 }
 
 function assessNpm(tokens) {

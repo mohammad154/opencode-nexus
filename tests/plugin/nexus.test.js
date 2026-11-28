@@ -444,7 +444,8 @@ test("orchestrator can finish the default local branch but keeps critical side e
   const bash = orchestrator.match(/\n  bash:\n((?:    .*\n)+)/)?.[1] || "";
   for (const command of [
     "git symbolic-ref HEAD",
-    "git checkout*",
+    "git checkout *",
+    "git checkout -b *",
     "git merge*",
     "bash scripts/nexus-branch-cleanup.sh*",
   ]) {
@@ -454,10 +455,12 @@ test("orchestrator can finish the default local branch but keeps critical side e
     "git push*",
     "git reset*",
     "git clean*",
-    "git checkout -- *",
     "bash scripts/nexus-branch-cleanup.sh*--force-discard*",
   ]) {
     assert.match(bash, new RegExp(`"${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}": ask`));
+  }
+  for (const command of ["git checkout*", "git checkout * ?*", "git checkout -*", "git checkout -b * ?*"]) {
+    assert.match(bash, new RegExp(`"${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}": deny`));
   }
   assert.match(orchestrator, /routine local merge[\s\S]*guarded cleanup are automatic/i);
   assert.match(orchestrator, /push\/PR publication/);

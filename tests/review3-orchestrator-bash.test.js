@@ -70,6 +70,15 @@ const DENY = [
   "git checkout -f main",
   "git checkout -fb x",
   "git checkout -B main",
+  "git checkout -- secrets.env",
+  "git checkout -p",
+  "git checkout HEAD .",
+  "git checkout HEAD src/app.py",
+  "git checkout HEAD~1 -- x",
+  "git checkout .",
+  "git checkout -b feature/x main",
+  "git checkout --ours secrets.env",
+  "git checkout --pathspec-from-file=paths.txt",
   "git worktree frobnicate",
   "git stash",
   "git restore .",
@@ -105,8 +114,6 @@ const ASK = [
   "git push origin feature",
   "git reset --hard",
   "git clean -fd",
-  "git checkout -- secrets.env",
-  "git checkout -p",
   "git worktree add ../lane",
   "git worktree remove x",
   "git worktree prune",
@@ -138,7 +145,6 @@ const ALLOW = [
   "git branch --show-current",
   "git branch --merged main",
   "git checkout -b feature/x",
-  "git checkout -b feature/x main",
   "git merge feature/x",
   "npm test",
   "npm run test:unit",
@@ -167,12 +173,12 @@ for (const command of ALLOW) {
   });
 }
 
-test("git checkout of a name is allowed only when it is not a path in the worktree", () => {
+test("git checkout of a path asks and an unverifiable name is denied", () => {
   const dir = worktreeWith(["README.md"]);
   try {
-    assert.equal(decide("git checkout main", { worktree: dir }), "allow");
     assert.equal(decide("git checkout README.md", { worktree: dir }), "ask");
-    assert.equal(decide("git checkout main"), "ask", "without a worktree the target cannot be verified");
+    assert.equal(decide("git checkout main", { worktree: dir }), "deny", "main is not a branch in this worktree");
+    assert.equal(decide("git checkout main"), "deny", "without a worktree the target cannot be verified");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

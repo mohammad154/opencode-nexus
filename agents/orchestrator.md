@@ -72,14 +72,13 @@ permission:
     "git branch* --set-upstream*": ask
     "git branch* --unset-upstream*": ask
     "git branch* --edit-description*": ask
-    "git checkout*": allow
-    "git checkout* -f*": deny
-    "git checkout* --force*": deny
-    "git checkout* --orphan*": deny
-    "git checkout* -p*": ask
-    "git checkout* --patch*": ask
-    "git checkout -- *": ask
-    "git checkout * -- *": ask
+    "git checkout*": deny
+    "git checkout *": allow
+    "git checkout * ?*": deny
+    "git checkout .": deny
+    "git checkout -*": deny
+    "git checkout -b *": allow
+    "git checkout -b * ?*": deny
     "git merge*": allow
     "bash scripts/nexus-branch-cleanup.sh*": allow
     "bash scripts/nexus-branch-cleanup.sh*--force-discard*": ask
