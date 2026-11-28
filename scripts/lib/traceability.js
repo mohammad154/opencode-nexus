@@ -70,7 +70,7 @@ export function legacyCriterionId(index) {
 }
 
 function unitsOf(state = {}) {
-  const units = state.execution_units || state.units || state.tasks;
+  const units = state?.execution_units || state?.units || state?.tasks;
   return Array.isArray(units) ? units.filter((u) => u && typeof u === "object") : [];
 }
 
@@ -112,13 +112,21 @@ export function planCriteria(state = {}) {
   return rows;
 }
 
+/** Planned units in plan order, each with the stable id the ledger uses. */
+export function plannedUnits(state = {}) {
+  return unitsOf(state).map((unit, index) => ({
+    ...unit,
+    id: String(unit.id || `unit-${index + 1}`),
+  }));
+}
+
 /** Planned unit ids, in plan order. */
 export function plannedUnitIds(state = {}) {
-  return unitsOf(state).map((unit, index) => String(unit.id || `unit-${index + 1}`));
+  return plannedUnits(state).map((unit) => unit.id);
 }
 
 function historyEntries(state = {}) {
-  const history = Array.isArray(state.task_history) ? state.task_history : [];
+  const history = Array.isArray(state?.task_history) ? state.task_history : [];
   return history.filter((entry) => entry && typeof entry === "object");
 }
 
@@ -279,9 +287,9 @@ export function traceMatrix(state = {}) {
  * unit that declares `covers: <id>` is itself fully covered.
  */
 export function planRequirements(state = {}) {
-  const raw = Array.isArray(state.requirements)
+  const raw = Array.isArray(state?.requirements)
     ? state.requirements
-    : Array.isArray(state.plan_check?.requirements)
+    : Array.isArray(state?.plan_check?.requirements)
       ? state.plan_check.requirements
       : [];
   return raw
@@ -358,17 +366,37 @@ export function requirementMappingErrors(planCheckOrState = {}) {
  */
 export function acceptedReviewerTimeout(state = {}, unit, record) {
   if (!record || typeof record !== "object") return false;
-  if (!state.run_id || record.run_id !== state.run_id) return false;
+  if (!state?.run_id || record.run_id !== state.run_id) return false;
   if (record.role !== "reviewer" || record.status !== "TIMED_OUT") return false;
   if (String(record.unit || "") !== String(unit)) return false;
+  if (!Number.isFinite(Date.parse(record.at || ""))) return false;
+  return reviewerTimeoutStands(state, unit, record);
+}
+
+function reviewUnitOf(review = {}) {
+  return String(review.id || review.unit_or_task || review.task_id || review.unit || "");
+}
+
+/**
+ * A reviewer timeout stands for its unit while no review of that unit was
+ * recorded after it. Reviews are the task-history entries for the unit and the
+ * last review handoff when it names the unit. A review whose time cannot be
+ * read counts as newer, so the check fails closed on it.
+ */
+export function reviewerTimeoutStands(state = {}, unit, record) {
+  if (!record || typeof record !== "object") return false;
   const timedOutAt = Date.parse(record.at || "");
-  if (!Number.isFinite(timedOutAt)) return false;
-  return historyEntries(state)
-    .filter((entry) => String(entry.id || entry.unit_or_task || entry.unit || "") === String(unit))
-    .every((entry) => {
-      const reviewedAt = Date.parse(entry.review_handoff?.created_at || "");
-      return Number.isFinite(reviewedAt) && reviewedAt < timedOutAt;
-    });
+  const reviewTimes = historyEntries(state)
+    .filter((entry) => reviewUnitOf(entry) === String(unit))
+    .map((entry) => entry.review_handoff?.created_at);
+  const last = state?.last_review_handoff;
+  if (last && typeof last === "object" && reviewUnitOf(last) === String(unit)) {
+    reviewTimes.push(last.created_at);
+  }
+  return reviewTimes.every((created) => {
+    const reviewedAt = Date.parse(created || "");
+    return Number.isFinite(reviewedAt) && Number.isFinite(timedOutAt) && reviewedAt < timedOutAt;
+  });
 }
 
 /**

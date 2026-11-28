@@ -86,10 +86,13 @@ function expectedHead(state, phase) {
   if (phase === "TASK") {
     return state.implementer_commit || state.last_implementer_handoff?.commit || null;
   }
+  // The latest implementation is the work being verified. A reviewer timeout on
+  // the last unit leaves an older unit's review as last_review_handoff, which
+  // must not stand in for the commit that was implemented after it.
   return (
     state.last_final_review_handoff?.reviewed_commit ||
-    state.last_review_handoff?.reviewed_commit ||
     state.implementer_commit ||
+    state.last_review_handoff?.reviewed_commit ||
     null
   );
 }

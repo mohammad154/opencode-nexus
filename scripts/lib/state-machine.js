@@ -42,8 +42,10 @@ import {
   convergenceErrors,
   convergenceReport,
   plannedUnitIds,
+  reviewerTimeoutStands,
   traceMatrix,
 } from "./traceability.js";
+import { nextOwedUnit, owedUnitIds } from "./unit-progress.js";
 import { inspectWorkspace } from "./workspace-integrity.js";
 import { validateContainedPath } from "./filesystem-boundary.js";
 import {
@@ -1321,22 +1323,55 @@ function taskVerificationPassed(state) {
   return state?.verification?.phase === "FINAL" ? false : status === "PASSED";
 }
 
+/**
+ * A standing reviewer timeout on the current unit, while task verification has
+ * passed and no review of that unit was supplied. The timeout settles the unit's
+ * review. Whether the run then skips to final verification or moves on to the
+ * next unit depends on the units still owed.
+ */
+function reviewerTimeoutRoute(state, from, ctx = {}) {
+  if (from !== "VERIFYING" && from !== "REVIEWING") return null;
+  if (!taskVerificationPassed(state)) return null;
+  if (ctx.review_handoff || ctx.unified_handoff || ctx.request_changes_handoff) return null;
+  const record = subagentTimeout(state, ctx, "reviewer");
+  const unit = String(state?.current_unit || record?.unit || "");
+  if (!record || !unit || !reviewerTimeoutStands(state, unit, record)) return null;
+  const worktree = ctx.worktree || state.worktree || null;
+  return {
+    record,
+    unit,
+    owed: owedUnitIds(state, worktree, unit),
+    next: nextOwedUnit(state, worktree, unit),
+  };
+}
+
+function reviewerTimeoutAdvanceErrors(route, ctx = {}) {
+  if (!route.next) {
+    return [
+      `reviewer timed out on ${route.unit} and no owed unit can start; advance to FINAL_VERIFYING only when every unit is settled`,
+    ];
+  }
+  const errors = [];
+  if (!(ctx.impact?.report || ctx.impact || ctx.blast)) {
+    errors.push(
+      "TASK_IMPACT_READY after a reviewer timeout requires fresh impact evidence for the next unit",
+    );
+  }
+  const named = ctx.current_unit || ctx.next_unit;
+  if (String(named || "") !== route.next.id) {
+    errors.push(
+      `reviewer timed out on ${route.unit}; the next unit is ${route.next.id}, so TASK_IMPACT_READY must name current_unit ${route.next.id}`,
+    );
+  }
+  return errors;
+}
+
 function maySkipTaskReview(state, from, ctx) {
   if (from === "VERIFYING" && isDirectFastPath(state) && !directReviewRequired(state, ctx)) {
     return true;
   }
-  if (
-    (from === "VERIFYING" || from === "REVIEWING") &&
-    subagentTimeout(state, ctx, "reviewer") &&
-    taskVerificationPassed(state)
-  ) {
-    const review = ctx.review_handoff || ctx.unified_handoff || state?.last_review_handoff;
-    if (review && review.verdict && review.verdict !== "TIMED_OUT" && review.status !== "TIMED_OUT") {
-      return false;
-    }
-    return true;
-  }
-  return false;
+  const route = reviewerTimeoutRoute(state, from, ctx);
+  return Boolean(route && route.owed.length === 0);
 }
 
 /**
@@ -1421,6 +1456,8 @@ export function canTransition(state, to, ctx = {}) {
   if (from === "BRAINSTORMING" && isDirectFastPath(state)) {
     allowed.add("IMPLEMENTING");
   }
+  const reviewTimeout = reviewerTimeoutRoute(state, from, ctx);
+  if (reviewTimeout?.next) allowed.add("TASK_IMPACT_READY");
   if (maySkipTaskReview(state, from, ctx)) {
     allowed.add("FINAL_VERIFYING");
   }
@@ -1428,7 +1465,13 @@ export function canTransition(state, to, ctx = {}) {
   allowed.add("FAILED");
 
   if (!allowed.has(to)) {
-    errors.push(`illegal transition ${from} → ${to}`);
+    if (to === "FINAL_VERIFYING" && reviewTimeout?.owed.length > 0) {
+      errors.push(
+        `reviewer timed out on ${reviewTimeout.unit}; ${reviewTimeout.owed.join(", ")} still owe${reviewTimeout.owed.length === 1 ? "s" : ""} an implementation pass, so FINAL_VERIFYING must wait (advance to TASK_IMPACT_READY for the next unit)`,
+      );
+    } else {
+      errors.push(`illegal transition ${from} → ${to}`);
+    }
     return { ok: false, errors };
   }
 
@@ -1537,7 +1580,7 @@ export function canTransition(state, to, ctx = {}) {
   }
 
   if (to === "TASK_IMPACT_READY") {
-    if (from === "VERIFYING" || from === "FINAL_VERIFYING") {
+    if ((from === "VERIFYING" || from === "FINAL_VERIFYING") && !reviewTimeout) {
       errors.push(...verificationRepairErrors(state, ctx));
     }
     // Fresh pre-impact required every time (including after REQUEST_CHANGES)
@@ -1548,8 +1591,10 @@ export function canTransition(state, to, ctx = {}) {
       ctx.blast ||
       state.blast;
     const report = impact?.report || impact;
-    // When coming from REVIEWING / FINAL_REVIEWING, require a new impact in ctx
-    if (from === "REVIEWING" || from === "FINAL_REVIEWING") {
+    if (reviewTimeout) {
+      errors.push(...reviewerTimeoutAdvanceErrors(reviewTimeout, ctx));
+    } else if (from === "REVIEWING" || from === "FINAL_REVIEWING") {
+      // When coming from REVIEWING / FINAL_REVIEWING, require a new impact in ctx
       const fresh = ctx.impact?.report || ctx.impact || ctx.blast;
       if (!fresh) {
         errors.push(
@@ -1643,7 +1688,7 @@ export function canTransition(state, to, ctx = {}) {
       );
     }
     const impactForGate =
-      from === "REVIEWING" || from === "FINAL_REVIEWING"
+      from === "REVIEWING" || from === "FINAL_REVIEWING" || reviewTimeout
         ? ctx.impact?.report || ctx.impact || ctx.blast || report
         : report;
     if (!impactForGate) {
@@ -1894,7 +1939,10 @@ export function canTransition(state, to, ctx = {}) {
     // Convergence is checked here as well as at COMPLETED so an abandoned unit
     // is reported before a final reviewer call is spent on the branch.
     errors.push(
-      ...convergenceErrors(convergenceState(state, ctx), { label: "FINAL_REVIEWING" }),
+      ...convergenceErrors(convergenceState(state, ctx), {
+        label: "FINAL_REVIEWING",
+        reviewerTimeouts: reviewerTimeoutsForCompletion(state, ctx),
+      }),
     );
   }
 
@@ -1916,7 +1964,10 @@ export function canTransition(state, to, ctx = {}) {
     errors.push(...validated.errors);
     if (reuse) {
       errors.push(
-        ...convergenceErrors(convergenceState(state, ctx), { label: "FINAL_VERIFYING" }),
+        ...convergenceErrors(convergenceState(state, ctx), {
+          label: "FINAL_VERIFYING",
+          reviewerTimeouts: reviewerTimeoutsForCompletion(state, ctx),
+        }),
       );
       errors.push(
         ...singleUnitReuseErrors(
@@ -2163,6 +2214,9 @@ function assertImplementerDispatchBudget(state, ctx = {}) {
 
 function agentCallsForTransition(from, to, state, ctx) {
   // Charge when an agent phase completes / starts requiring a discrete agent call.
+  if (to === "TASK_IMPACT_READY" && reviewerTimeoutRoute(state, from, ctx)) {
+    return { count: 0, agent: null };
+  }
   if (to === "PLANNED" && from === "BRAINSTORMING") {
     const count = planAdvisorCallsFromContext(ctx, state);
     return count > 0
@@ -2473,7 +2527,10 @@ export function transition(state, to, evidence = {}, providers = null) {
     if (ctx.current_unit || ctx.next_unit) {
       next.current_unit = ctx.next_unit || ctx.current_unit;
     }
-    if (state.state === "VERIFYING" || state.state === "FINAL_VERIFYING") {
+    if (
+      (state.state === "VERIFYING" || state.state === "FINAL_VERIFYING") &&
+      !reviewerTimeoutRoute(state, state.state, ctx)
+    ) {
       next.verification_repair_attempts =
         (Number(state.verification_repair_attempts) || 0) + 1;
       next.last_verification_repair = {

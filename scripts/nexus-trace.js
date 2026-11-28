@@ -78,6 +78,7 @@ function main() {
     state: state.state || null,
     ...matrix,
     pending_approval: pendingApproval,
+    review_timed_out_units: convergence.accepted_timeouts.map((entry) => entry.unit),
     errors,
     warnings,
   };
@@ -102,6 +103,12 @@ function main() {
           ? [
               "",
               `Pending (approved, not yet recorded by a transition): ${pendingApproval.unit} at ${pendingApproval.reviewed_commit || "unknown commit"}`,
+            ]
+          : []),
+        ...(report.review_timed_out_units.length
+          ? [
+              "",
+              `Review timed out (accepted terminal outcome): ${report.review_timed_out_units.join(", ")}`,
             ]
           : []),
         ...(warnings.length ? ["", ...warnings.map((w) => `warning: ${w}`)] : []),

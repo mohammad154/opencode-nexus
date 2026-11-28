@@ -22,6 +22,8 @@ import {
 import { consumableImplementerHandoff } from "./handoff-freshness.js";
 import { directReviewRequired, isDirectFastPath } from "./fast-path.js";
 import { degradeSubagentTimeout, readSubagentTimeouts } from "./subagent-budget.js";
+import { reviewerTimeoutStands } from "./traceability.js";
+import { nextOwedUnit, owedUnitIds } from "./unit-progress.js";
 
 /**
  * @typedef {object} NextAction
@@ -488,10 +490,52 @@ function timeoutRecord(timeouts, role) {
   return record?.status === "TIMED_OUT" ? record : null;
 }
 
-function timeoutAction(runId, state, role, record, runState) {
+function nextUnitAfterTimeout(runId, state, timedOutUnit, next, instruction) {
+  return {
+    ok: true,
+    run_id: runId,
+    state,
+    action: "advance_to_next_unit",
+    agent: null,
+    skill: "nexus-orchestrating",
+    command: "nexus advance",
+    instruction: `${instruction} Start ${next.id} next: fresh impact for ${next.id}, then TASK_IMPACT_READY with current_unit ${next.id}. ${timedOutUnit} stays recorded as review-timed-out.`,
+    steps: [
+      `nexus impact --json --targets <allowed files of ${next.id}>`,
+      `nexus run transition --to TASK_IMPACT_READY --impact <impact file> --json '{"current_unit":"${next.id}","planned_targets":[...]}'`,
+      `Task-dispatch implementer for ${next.id}`,
+    ],
+  };
+}
+
+function timeoutAction(runId, state, role, record, runState, worktree = null) {
   const degraded = degradeSubagentTimeout(role, record, runState);
   if (!degraded || degraded.action === "skip_advisor") return null;
   if (degraded.action === "advance_to_final_verifying") {
+    const timedOutUnit = runState?.current_unit || record?.unit || null;
+    const next = nextOwedUnit(runState, worktree, timedOutUnit);
+    if (next) {
+      return nextUnitAfterTimeout(
+        runId,
+        state,
+        timedOutUnit,
+        next,
+        `reviewer timed out on ${timedOutUnit}. Task verification stands and that unit's review is settled as timed out. Do not dispatch the reviewer again for it.`,
+      );
+    }
+    if (owedUnitIds(runState, worktree, timedOutUnit).length > 0) {
+      return {
+        ok: true,
+        run_id: runId,
+        state,
+        action: "block_for_subagent_timeout",
+        agent: null,
+        skill: "nexus-reconcile",
+        command: null,
+        instruction: `reviewer timed out on ${timedOutUnit} and later units still owe work, but none can start because a dependency is unsettled. Reconcile the plan; do not finish the run.`,
+        steps: ["Do not dispatch the timed-out agent again", "Reconcile the plan dependencies"],
+      };
+    }
     return {
       ok: true,
       run_id: runId,
@@ -805,7 +849,7 @@ function resolveNextActionInternal(runState, opts = {}) {
       }
       const implementerTimeout = timeoutRecord(timeouts, "implementer");
       if (implementerTimeout) {
-        const degraded = timeoutAction(runId, state, "implementer", implementerTimeout, runState);
+        const degraded = timeoutAction(runId, state, "implementer", implementerTimeout, runState, worktree);
         if (degraded) return degraded;
       }
       if (isDirectFastPath(runState)) {
@@ -849,8 +893,8 @@ function resolveNextActionInternal(runState, opts = {}) {
         case "PASSED":
           {
             const reviewerTimeout = timeoutRecord(timeouts, "reviewer");
-            if (reviewerTimeout && !runState.last_review_handoff) {
-              const sealed = timeoutAction(runId, state, "reviewer", reviewerTimeout, runState);
+            if (reviewerTimeout && reviewerTimeoutStands(runState, runState.current_unit || reviewerTimeout.unit, reviewerTimeout)) {
+              const sealed = timeoutAction(runId, state, "reviewer", reviewerTimeout, runState, worktree);
               if (sealed) return sealed;
             }
             if (isDirectFastPath(runState) && !directReviewRequired(runState)) {
@@ -954,8 +998,8 @@ function resolveNextActionInternal(runState, opts = {}) {
 
     case "REVIEWING": {
       const reviewerTimeout = timeoutRecord(timeouts, "reviewer");
-      if (reviewerTimeout && !runState.last_review_handoff) {
-        const degraded = timeoutAction(runId, state, "reviewer", reviewerTimeout, runState);
+      if (reviewerTimeout && reviewerTimeoutStands(runState, runState.current_unit || reviewerTimeout.unit, reviewerTimeout)) {
+        const degraded = timeoutAction(runId, state, "reviewer", reviewerTimeout, runState, worktree);
         if (degraded) return degraded;
       }
       const loop = exhaustedFixLoop(runState);

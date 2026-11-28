@@ -93,6 +93,7 @@ test("the executable allowlist is the security boundary", () => {
     "authorize_reviewing",
     "build_review_package",
     "consume_review_handoff",
+    "authorize_final_verifying",
     "authorize_completed",
   ]);
   assert.deepEqual(BOUNDARIES, ["SELF", "AGENT", "USER", "MANUAL", "DONE"]);
