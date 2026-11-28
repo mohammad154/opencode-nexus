@@ -380,6 +380,11 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
       if (decision && decision.ok === false) {
         throw new Error(decision.reason || "Nexus blocked this edit");
       }
+      if (decision && decision.action === "ask") {
+        throw new Error(
+          `Nexus needs the user to approve this command first: ${decision.reason || "it needs approval"}. Ask the user to run it, or use a branch or commit switch instead.`,
+        );
+      }
     },
 
     "tool.execute.after": async (input) => {
