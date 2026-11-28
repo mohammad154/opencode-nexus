@@ -14,7 +14,7 @@ export function normalizePermissionPath(value) {
     .replace(/\/{2,}/g, "/");
 }
 
-function caseInsensitivePlatform(platform = process.platform) {
+export function caseInsensitivePlatform(platform = process.platform) {
   return platform === "win32" || platform === "darwin";
 }
 

@@ -61,6 +61,7 @@ test("the plugin blocks an orchestrator checkout that is denied before it runs",
     const plugin = await NexusPlugin({ worktree: dir });
     await assert.rejects(bash(plugin, "git checkout HEAD ."), /can discard work/);
     await assert.rejects(bash(plugin, "git checkout -f feat/existing"), /can discard work/);
+    await assert.rejects(bash(plugin, "git checkout -B feat/existing"), /can discard work/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   agentPermission,
+  caseInsensitivePlatform,
   evaluatePermissionRules,
   parseAgentFrontmatter,
 } from "./permission-match.js";
@@ -152,6 +153,16 @@ export function agentFrontmatterErrors(agentDir) {
   return errors;
 }
 
+/**
+ * On Windows and macOS OpenCode matches bash rules without regard to case, so
+ * the static `git checkout -b *` allow also matches `-B`. No static rule can
+ * tell them apart there. The checker and the plugin still deny every `-B` form,
+ * so only the static parity check is skipped for it.
+ */
+export function staticCaseFoldGap(command, platform = process.platform) {
+  return caseInsensitivePlatform(platform) && /^git checkout -B \S+$/.test(String(command));
+}
+
 function bashProbeErrors(orchestratorBashRules, probeWorktree) {
   const errors = [];
   for (const [command, expected, parity] of ORCHESTRATOR_BASH_PROBES) {
@@ -160,7 +171,7 @@ function bashProbeErrors(orchestratorBashRules, probeWorktree) {
     if (pluginAction !== expected) {
       errors.push(`orchestrator bash plugin for ${JSON.stringify(command)}: expected ${expected}, got ${pluginAction}`);
     }
-    if (parity) {
+    if (parity && !staticCaseFoldGap(command)) {
       const opencode = evaluatePermissionRules(orchestratorBashRules, command);
       if (opencode !== expected) {
         errors.push(`orchestrator bash OpenCode rule for ${JSON.stringify(command)}: expected ${expected}, got ${opencode}`);

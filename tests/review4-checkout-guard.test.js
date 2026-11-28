@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { assessOrchestratorBash } from "../scripts/lib/orchestrator-bash.js";
 import { agentPermission, evaluatePermissionRules } from "../scripts/lib/permission-match.js";
+import { staticCaseFoldGap } from "../scripts/lib/permission-self-test.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const orchestratorBash = agentPermission(
@@ -111,8 +112,19 @@ test("without a worktree the checkout target cannot be verified and is denied", 
   assert.equal(verdict("git checkout -b feature/new", undefined), "allow");
 });
 
+test("case-folding platforms admit -B only in the static layer, and the checker still denies it", () => {
+  assert.equal(staticCaseFoldGap("git checkout -B main", "darwin"), true);
+  assert.equal(staticCaseFoldGap("git checkout -B main", "win32"), true);
+  assert.equal(staticCaseFoldGap("git checkout -B main", "linux"), false);
+  assert.equal(staticCaseFoldGap("git checkout -b feature/new", "darwin"), false);
+  assert.equal(evaluatePermissionRules(orchestratorBash, "git checkout -B main", { platform: "darwin" }), "allow");
+  assert.equal(evaluatePermissionRules(orchestratorBash, "git checkout -B main", { platform: "linux" }), "deny");
+  assert.equal(verdict("git checkout -B main", undefined), "deny");
+});
+
 test("OpenCode's static rules never allow a checkout the checker denies", () => {
   for (const command of DENIED) {
+    if (staticCaseFoldGap(command)) continue;
     assert.equal(evaluatePermissionRules(orchestratorBash, command), "deny", command);
   }
   for (const command of ALLOWED) {
