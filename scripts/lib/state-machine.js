@@ -40,9 +40,12 @@ import {
 import { checkPlanFile } from "./plan-check.js";
 import {
   convergenceErrors,
+  convergenceReport,
   plannedUnitIds,
+  reviewerTimeoutStands,
   traceMatrix,
 } from "./traceability.js";
+import { nextOwedUnit, owedUnitIds } from "./unit-progress.js";
 import { inspectWorkspace } from "./workspace-integrity.js";
 import { validateContainedPath } from "./filesystem-boundary.js";
 import {
@@ -50,13 +53,19 @@ import {
   assertTransitionScopeLock,
 } from "./scope-lock.js";
 import {
-  DEFAULT_MAX_FIX_LOOP_ATTEMPTS,
   DEFAULT_MAX_VERIFICATION_REPAIR_ATTEMPTS,
   classifyReviewerCommands,
   fixLoopDecision,
   isApprovalAdmissible,
   isBlockingFinding,
+  resolveMaxReviewRounds,
 } from "./review-protocol.js";
+import {
+  directImplementErrors,
+  directReviewRequired,
+  isDirectFastPath,
+} from "./fast-path.js";
+import { readReviewerTimeouts, readSubagentTimeouts } from "./subagent-budget.js";
 import { assertReviewPackageBound } from "./review-package.js";
 
 export const STATES = [
@@ -1284,6 +1293,87 @@ export function revalidateTransitionEvidence(to, ctx, providers, state = {}) {
 }
 
 
+const ADVISOR_HARD_REASON = new Set([
+  "PUBLIC_CONTRACT",
+  "SECURITY_BOUNDARY",
+  "MIGRATION",
+  "DESTRUCTIVE_CHANGE",
+  "ARCHITECTURAL_CHOICE",
+  "MULTI_SUBSYSTEM",
+  "HIGH_IMPACT",
+  "UNKNOWN_IMPACT",
+  "DEEP_PLANNING_DEPTH",
+]);
+
+function subagentTimeout(state, ctx, role) {
+  const worktree = ctx?.worktree || state?.worktree;
+  const runId = state?.run_id;
+  if (!worktree || !runId) return null;
+  const record = readSubagentTimeouts(worktree, runId, state?.current_unit || null)[role];
+  if (!record || record.run_id !== runId || record.status !== "TIMED_OUT") return null;
+  return record;
+}
+
+function planAdvisorTimedOut(state, ctx) {
+  return subagentTimeout(state, ctx, "plan-advisor")?.status === "TIMED_OUT";
+}
+
+function taskVerificationPassed(state) {
+  const status = state?.verification?.status || state?.verification_status;
+  return state?.verification?.phase === "FINAL" ? false : status === "PASSED";
+}
+
+/**
+ * A standing reviewer timeout on the current unit, while task verification has
+ * passed and no review of that unit was supplied. The timeout settles the unit's
+ * review. Whether the run then skips to final verification or moves on to the
+ * next unit depends on the units still owed.
+ */
+function reviewerTimeoutRoute(state, from, ctx = {}) {
+  if (from !== "VERIFYING" && from !== "REVIEWING") return null;
+  if (!taskVerificationPassed(state)) return null;
+  if (ctx.review_handoff || ctx.unified_handoff || ctx.request_changes_handoff) return null;
+  const record = subagentTimeout(state, ctx, "reviewer");
+  const unit = String(state?.current_unit || record?.unit || "");
+  if (!record || !unit || !reviewerTimeoutStands(state, unit, record)) return null;
+  const worktree = ctx.worktree || state.worktree || null;
+  return {
+    record,
+    unit,
+    owed: owedUnitIds(state, worktree, unit),
+    next: nextOwedUnit(state, worktree, unit),
+  };
+}
+
+function reviewerTimeoutAdvanceErrors(route, ctx = {}) {
+  if (!route.next) {
+    return [
+      `reviewer timed out on ${route.unit} and no owed unit can start; advance to FINAL_VERIFYING only when every unit is settled`,
+    ];
+  }
+  const errors = [];
+  if (!(ctx.impact?.report || ctx.impact || ctx.blast)) {
+    errors.push(
+      "TASK_IMPACT_READY after a reviewer timeout requires fresh impact evidence for the next unit",
+    );
+  }
+  const named = ctx.current_unit || ctx.next_unit;
+  if (String(named || "") !== route.next.id) {
+    errors.push(
+      `reviewer timed out on ${route.unit}; the next unit is ${route.next.id}, so TASK_IMPACT_READY must name current_unit ${route.next.id}`,
+    );
+  }
+  return errors;
+}
+
+function maySkipTaskReview(state, from, ctx) {
+  if (from === "VERIFYING" && isDirectFastPath(state) && !directReviewRequired(state, ctx)) {
+    return true;
+  }
+  const route = reviewerTimeoutRoute(state, from, ctx);
+  return Boolean(route && route.owed.length === 0);
+}
+
 /**
  * @param {object} state run state
  * @param {string} to
@@ -1291,6 +1381,7 @@ export function revalidateTransitionEvidence(to, ctx, providers, state = {}) {
  */
 export function canTransition(state, to, ctx = {}) {
   const errors = [];
+  const warnings = [];
   const from = state?.state;
   if (!from) return { ok: false, errors: ["missing current state"] };
   // Normalize legacy alias before unknown-state check
@@ -1362,11 +1453,25 @@ export function canTransition(state, to, ctx = {}) {
       allowed.add(resumeTarget);
     }
   }
+  if (from === "BRAINSTORMING" && isDirectFastPath(state)) {
+    allowed.add("IMPLEMENTING");
+  }
+  const reviewTimeout = reviewerTimeoutRoute(state, from, ctx);
+  if (reviewTimeout?.next) allowed.add("TASK_IMPACT_READY");
+  if (maySkipTaskReview(state, from, ctx)) {
+    allowed.add("FINAL_VERIFYING");
+  }
   allowed.add("BLOCKED");
   allowed.add("FAILED");
 
   if (!allowed.has(to)) {
-    errors.push(`illegal transition ${from} → ${to}`);
+    if (to === "FINAL_VERIFYING" && reviewTimeout?.owed.length > 0) {
+      errors.push(
+        `reviewer timed out on ${reviewTimeout.unit}; ${reviewTimeout.owed.join(", ")} still owe${reviewTimeout.owed.length === 1 ? "s" : ""} an implementation pass, so FINAL_VERIFYING must wait (advance to TASK_IMPACT_READY for the next unit)`,
+      );
+    } else {
+      errors.push(`illegal transition ${from} → ${to}`);
+    }
     return { ok: false, errors };
   }
 
@@ -1406,7 +1511,11 @@ export function canTransition(state, to, ctx = {}) {
         );
       }
     }
-    if (decision.required && !advisor) {
+    const advisorTimedOut = planAdvisorTimedOut(state, ctx);
+    const parallelAdvisor =
+      state.fast_path?.advisor_parallel === true &&
+      !(decision.reason_codes || []).some((code) => ADVISOR_HARD_REASON.has(code));
+    if (decision.required && !advisor && !advisorTimedOut && !parallelAdvisor) {
       errors.push(
         `plan-advisor is required before PLANNED (${decision.reason_codes.join(", ")}); one independent plan-advisor handoff is missing`,
       );
@@ -1428,15 +1537,15 @@ export function canTransition(state, to, ctx = {}) {
         `planning mode ${planningMode} permits ${allowedAdvisorCalls} plan-advisor call(s); got ${advisorCalls}`,
       );
     }
-    if (decision.required && advisorCalls < 1) {
+    if (decision.required && advisorCalls < 1 && !advisorTimedOut && !parallelAdvisor) {
       errors.push(
         `plan-advisor is required before PLANNED (${decision.reason_codes.join(", ")}); no completed plan-advisor call was recorded`,
       );
     }
-    if (planningMode === "compact" && advisorCalls > 0) {
+    if (planningMode === "compact" && advisorCalls > 0 && !advisorTimedOut) {
       errors.push("compact planning must not spend a plan-advisor call");
     }
-    if (advisor) {
+    if (advisor && !advisorTimedOut) {
       const advisorSchema = validatePlanAdvisorHandoff(advisor);
       if (!advisorSchema.ok) {
         errors.push(
@@ -1471,7 +1580,7 @@ export function canTransition(state, to, ctx = {}) {
   }
 
   if (to === "TASK_IMPACT_READY") {
-    if (from === "VERIFYING" || from === "FINAL_VERIFYING") {
+    if ((from === "VERIFYING" || from === "FINAL_VERIFYING") && !reviewTimeout) {
       errors.push(...verificationRepairErrors(state, ctx));
     }
     // Fresh pre-impact required every time (including after REQUEST_CHANGES)
@@ -1482,8 +1591,10 @@ export function canTransition(state, to, ctx = {}) {
       ctx.blast ||
       state.blast;
     const report = impact?.report || impact;
-    // When coming from REVIEWING / FINAL_REVIEWING, require a new impact in ctx
-    if (from === "REVIEWING" || from === "FINAL_REVIEWING") {
+    if (reviewTimeout) {
+      errors.push(...reviewerTimeoutAdvanceErrors(reviewTimeout, ctx));
+    } else if (from === "REVIEWING" || from === "FINAL_REVIEWING") {
+      // When coming from REVIEWING / FINAL_REVIEWING, require a new impact in ctx
       const fresh = ctx.impact?.report || ctx.impact || ctx.blast;
       if (!fresh) {
         errors.push(
@@ -1521,11 +1632,11 @@ export function canTransition(state, to, ctx = {}) {
           const decision = fixLoopDecision({
             findings: data.findings || [],
             attempt: fixLoopAttemptsForUnit(state, unit),
-            max_attempts: DEFAULT_MAX_FIX_LOOP_ATTEMPTS,
+            max_attempts: resolveMaxReviewRounds(state),
           });
           if (decision.action === "block") {
             errors.push(
-              `FIX_LOOP_EXHAUSTED: ${unit} reached ${DEFAULT_MAX_FIX_LOOP_ATTEMPTS} remediation attempt(s); transition to BLOCKED and reconcile instead of redispatching`,
+              `FIX_LOOP_EXHAUSTED: ${unit} reached ${resolveMaxReviewRounds(state)} remediation attempt(s); transition to BLOCKED and reconcile instead of redispatching`,
             );
           }
         } else if (data.verdict === "APPROVED" && from === "FINAL_REVIEWING") {
@@ -1577,7 +1688,7 @@ export function canTransition(state, to, ctx = {}) {
       );
     }
     const impactForGate =
-      from === "REVIEWING" || from === "FINAL_REVIEWING"
+      from === "REVIEWING" || from === "FINAL_REVIEWING" || reviewTimeout
         ? ctx.impact?.report || ctx.impact || ctx.blast || report
         : report;
     if (!impactForGate) {
@@ -1618,7 +1729,29 @@ export function canTransition(state, to, ctx = {}) {
     }
   }
 
-  if (to === "IMPLEMENTING") {
+  if (to === "IMPLEMENTING" && from === "BRAINSTORMING" && isDirectFastPath(state)) {
+    errors.push(...directImplementErrors(state, ctx));
+  } else if (to === "IMPLEMENTING") {
+    if (state.fast_path?.advisor_parallel === true) {
+      const parallelAdvisor = planAdvisorEvidence(ctx, state);
+      const parallelMode =
+        planningModeFromContext(ctx, state) ||
+        normalizePlanningMode(state.planning_mode, "compact");
+      const parallelDecision = resolvePlanAdvisorDecision(ctx, state, parallelMode);
+      const parallelHard = (parallelDecision.reason_codes || []).some((code) =>
+        ADVISOR_HARD_REASON.has(code),
+      );
+      if (
+        parallelDecision.required &&
+        !parallelHard &&
+        !parallelAdvisor &&
+        !planAdvisorTimedOut(state, ctx)
+      ) {
+        errors.push(
+          "IMPLEMENTING requires the parallel plan-advisor handoff or a TIMED_OUT record before coding starts",
+        );
+      }
+    }
     if (
       (ctx.require_policy_snapshot === true ||
         (typeof ctx.worktree === "string" && ctx.worktree.trim())) &&
@@ -1737,8 +1870,11 @@ export function canTransition(state, to, ctx = {}) {
 
   if (to === "VERIFYING") {
     const raw = ctx.implementer_handoff || ctx.handoff;
-    if (!raw) errors.push("VERIFYING requires implementer handoff");
-    else {
+    const directSelfEdit = isDirectFastPath(state) && !raw;
+    if (!raw && !directSelfEdit) errors.push("VERIFYING requires implementer handoff");
+    else if (directSelfEdit && !ctx.direct_seal?.commit) {
+      errors.push("direct VERIFYING requires the CLI-measured direct_seal.commit");
+    } else if (raw) {
       const {
         ok,
         errors: he,
@@ -1803,11 +1939,18 @@ export function canTransition(state, to, ctx = {}) {
     // Convergence is checked here as well as at COMPLETED so an abandoned unit
     // is reported before a final reviewer call is spent on the branch.
     errors.push(
-      ...convergenceErrors(convergenceState(state, ctx), { label: "FINAL_REVIEWING" }),
+      ...convergenceErrors(convergenceState(state, ctx), {
+        label: "FINAL_REVIEWING",
+        reviewerTimeouts: reviewerTimeoutsForCompletion(state, ctx),
+      }),
     );
   }
 
   if (to === "FINAL_VERIFYING") {
+    const skipReview = maySkipTaskReview(state, from, ctx);
+    if (skipReview) {
+      assertCompletedVerification(state, ctx, errors, { phase: "TASK" });
+    } else {
     const reuse = from === "REVIEWING" && finalReviewReuseRequested(ctx);
     if (!reuse && from !== "FINAL_REVIEWING" && from !== "BLOCKED") {
       errors.push("FINAL_VERIFYING must follow FINAL_REVIEWING");
@@ -1821,7 +1964,10 @@ export function canTransition(state, to, ctx = {}) {
     errors.push(...validated.errors);
     if (reuse) {
       errors.push(
-        ...convergenceErrors(convergenceState(state, ctx), { label: "FINAL_VERIFYING" }),
+        ...convergenceErrors(convergenceState(state, ctx), {
+          label: "FINAL_VERIFYING",
+          reviewerTimeouts: reviewerTimeoutsForCompletion(state, ctx),
+        }),
       );
       errors.push(
         ...singleUnitReuseErrors(
@@ -1849,20 +1995,28 @@ export function canTransition(state, to, ctx = {}) {
         `FINAL_VERIFYING blocked by unresolved findings: ${high.map((f) => f.id).join(", ")}`,
       );
     }
+    }
   }
 
   if (to === "COMPLETED") {
-    if (from !== "FINAL_VERIFYING" && from !== "BLOCKED") {
-      errors.push("COMPLETED must follow FINAL_VERIFYING");
-    }
     if (ctx.skip_final_verification === true) {
       errors.push("skip_final_verification is not allowed");
+    }
+    if (from !== "FINAL_VERIFYING" && from !== "BLOCKED") {
+      errors.push("COMPLETED must follow FINAL_VERIFYING");
     }
     if (from === "FINAL_VERIFYING") {
       assertCompletedVerification(state, ctx, errors, { phase: "FINAL" });
     }
-    // The convergence gate: the plan's intent must be demonstrably covered.
-    errors.push(...convergenceErrors(state, { label: "COMPLETED" }));
+    // The convergence gate: the plan's intent must be demonstrably covered. A
+    // run-scoped reviewer timeout is a terminal review outcome for its unit;
+    // it is reported as a warning, never as silent coverage.
+    const convergence = convergenceReport(state, {
+      label: "COMPLETED",
+      reviewerTimeouts: reviewerTimeoutsForCompletion(state, ctx),
+    });
+    errors.push(...convergence.errors);
+    warnings.push(...convergence.warnings);
   }
 
   // The historical charge is recorded when the implementer handoff enters
@@ -1874,7 +2028,13 @@ export function canTransition(state, to, ctx = {}) {
     if (!dispatchBudget.ok) errors.push(...dispatchBudget.errors);
   }
 
-  return { ok: errors.length === 0, errors };
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+function reviewerTimeoutsForCompletion(state, ctx) {
+  const worktree = ctx?.worktree || state?.worktree;
+  if (!worktree || !state?.run_id) return {};
+  return readReviewerTimeouts(worktree, state.run_id, plannedUnitIds(state));
 }
 
 function getImplementerAgent(state, ctx = {}) {
@@ -2054,13 +2214,29 @@ function assertImplementerDispatchBudget(state, ctx = {}) {
 
 function agentCallsForTransition(from, to, state, ctx) {
   // Charge when an agent phase completes / starts requiring a discrete agent call.
+  if (to === "TASK_IMPACT_READY" && reviewerTimeoutRoute(state, from, ctx)) {
+    return { count: 0, agent: null };
+  }
   if (to === "PLANNED" && from === "BRAINSTORMING") {
     const count = planAdvisorCallsFromContext(ctx, state);
     return count > 0
       ? { count, agent: "plan-advisor" }
       : { count: 0, agent: null };
   }
+  if (
+    to === "FINAL_VERIFYING" &&
+    maySkipTaskReview(state, from, ctx)
+  ) {
+    return { count: 0, agent: null };
+  }
   if (to === "VERIFYING" && from === "IMPLEMENTING") {
+    if (
+      isDirectFastPath(state) &&
+      !ctx.implementer_handoff &&
+      !ctx.handoff
+    ) {
+      return { count: 0, agent: null };
+    }
     return { count: 1, agent: "implementer" };
   }
   if (to === "FINAL_VERIFYING" && from === "REVIEWING") {
@@ -2139,11 +2315,15 @@ export function preflightImplementerHandoff(ctx = {}) {
  * Apply transition; returns { ok, state, errors }.
  */
 export function transition(state, to, evidence = {}, providers = null) {
+  const from = state?.state;
   const prov = providers || createDefaultProviders();
   let ctx = { ...evidence };
   if (to === "IMPACT_READY") to = "TASK_IMPACT_READY";
 
-  if (to === "VERIFYING") {
+  if (
+    to === "VERIFYING" &&
+    !(isDirectFastPath(state) && !ctx.implementer_handoff && !ctx.handoff)
+  ) {
     const preflightErrors = preflightImplementerHandoff(ctx);
     if (preflightErrors.length) {
       return {
@@ -2347,7 +2527,10 @@ export function transition(state, to, evidence = {}, providers = null) {
     if (ctx.current_unit || ctx.next_unit) {
       next.current_unit = ctx.next_unit || ctx.current_unit;
     }
-    if (state.state === "VERIFYING" || state.state === "FINAL_VERIFYING") {
+    if (
+      (state.state === "VERIFYING" || state.state === "FINAL_VERIFYING") &&
+      !reviewerTimeoutRoute(state, state.state, ctx)
+    ) {
       next.verification_repair_attempts =
         (Number(state.verification_repair_attempts) || 0) + 1;
       next.last_verification_repair = {
@@ -2399,6 +2582,13 @@ export function transition(state, to, evidence = {}, providers = null) {
     if (ctx.policy_snapshot) {
       next.policy_snapshot = ctx.policy_snapshot;
       next.policy_snapshot_required = true;
+    }
+    if (from === "BRAINSTORMING" && isDirectFastPath(state)) {
+      const plan = ctx.session_plan || ctx.sessionPlan || state.fast_path?.session_plan;
+      if (plan) {
+        next.fast_path = { ...(next.fast_path || state.fast_path || {}), session_plan: plan };
+      }
+      if (!ctx.current_unit && !state.current_unit) next.current_unit = "unit-1";
     }
     if (ctx.branch) next.branch = ctx.branch;
     if (ctx.current_unit) next.current_unit = ctx.current_unit;
@@ -2533,6 +2723,8 @@ export function transition(state, to, evidence = {}, providers = null) {
       const { data } = normalizeAndValidateHandoff("implementer", raw);
       next.last_implementer_handoff = data;
       if (data.commit) next.implementer_commit = data.commit;
+    } else if (ctx.direct_seal?.commit) {
+      next.implementer_commit = ctx.direct_seal.commit;
     }
     // Never carry evidence forward from a previous implementation attempt.
     // The new lifecycle only accepts artifacts written by `nexus verify` at
@@ -2586,7 +2778,12 @@ export function transition(state, to, evidence = {}, providers = null) {
     time: nowIso(),
   });
 
-  return { ok: true, state: next, errors: [] };
+  return {
+    ok: true,
+    state: next,
+    errors: [],
+    ...(check.warnings?.length ? { warnings: check.warnings } : {}),
+  };
 }
 
 export { effectivePolicy, maxReview, assertScopeLock, assertTransitionScopeLock };

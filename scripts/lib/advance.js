@@ -24,6 +24,7 @@ import path from "path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "url";
 import { resolveNextAction } from "./next-action.js";
+import { reviewTimedOutUnitIds, settledUnitIds } from "./unit-progress.js";
 import { latestActiveRunState, readRunState } from "./migrate-artifacts.js";
 import {
   consumableImplementerHandoff,
@@ -64,6 +65,7 @@ export const EXECUTABLE_STEPS = [
   "authorize_reviewing",
   "build_review_package",
   "consume_review_handoff",
+  "authorize_final_verifying",
   "authorize_completed",
 ];
 
@@ -118,12 +120,15 @@ export function currentUnit(state) {
   return units.find((unit) => !approved.has(unit.id)) || null;
 }
 
-/** The next unit whose dependencies are already approved. */
-export function nextUnit(state) {
+/**
+ * The next unit whose dependencies are settled: approved, or closed by an
+ * accepted reviewer timeout. The unit under execution is never "next".
+ */
+export function nextUnit(state, worktree = null) {
   const units = stateUnits(state);
   const approved = approvedUnitIds(state);
   const current = currentUnit(state);
-  const done = new Set(approved);
+  const done = new Set([...approved, ...settledUnitIds(state, worktree)]);
   if (current) done.add(current.id);
   return (
     units.find(
@@ -169,7 +174,8 @@ export function collectFacts(worktree, state) {
     unit,
     unit_targets: unitTargets(unit),
     unit_acceptance: unitAcceptance(unit),
-    next_unit: nextUnit(state),
+    next_unit: nextUnit(state, worktree),
+    review_timed_out_units: reviewTimedOutUnitIds(state, worktree),
     unit_count: stateUnits(state).length,
     implementer_handoff: runId
       ? consumableImplementerHandoff(worktree, state, head || null)
@@ -412,11 +418,54 @@ export function planAdvanceStep(next, facts) {
     case "transition_to_completed":
       return execute("authorize_completed", { to: "COMPLETED" });
 
+    case "transition_to_final_verifying":
+    case "advance_to_final_verifying":
+      return execute("authorize_final_verifying", { to: "FINAL_VERIFYING" });
+
+    case "advance_to_next_unit": {
+      const unit = facts.next_unit;
+      if (!unit) {
+        return stop(
+          "MANUAL",
+          "NO_NEXT_UNIT",
+          "A reviewer timed out but no owed unit can start; reconcile the plan dependencies.",
+        );
+      }
+      if (!SAFE_UNIT_ID_RE.test(String(unit.id))) {
+        return stop(
+          "MANUAL",
+          "UNSAFE_UNIT_ID",
+          `Execution unit id ${JSON.stringify(unit.id)} is not a safe identifier; fix the plan.`,
+        );
+      }
+      const targets = unitTargets(unit);
+      if (targets.length === 0) {
+        return stop(
+          "MANUAL",
+          "UNIT_WITHOUT_SCOPE",
+          `Execution unit ${unit.id} records no in-scope files; fix the plan scope.`,
+        );
+      }
+      return execute("pre_impact", { unit: unit.id, targets, to: "TASK_IMPACT_READY" });
+    }
+
     // ---- explicitly not automated: documented repairs stay deliberate
     case "dispatch_plan_advisor":
       return stop("AGENT", "PLAN_ADVISOR_DISPATCH_REQUIRED", next.instruction, {
         dispatch: preparedDispatch("plan-advisor", facts, next),
       });
+    case "direct_execute":
+      return stop("SELF", "DIRECT_EXECUTE", next.instruction);
+    case "await_plan_advisor":
+      return stop("AGENT", "PLAN_ADVISOR_OUTSTANDING", next.instruction, {
+        dispatch: preparedDispatch("plan-advisor", facts, next),
+      });
+    case "redispatch_once":
+      return stop("AGENT", "SUBAGENT_TIMEOUT_REDISPATCH", next.instruction, {
+        dispatch: next.agent ? preparedDispatch(next.agent, facts, next) : null,
+      });
+    case "block_for_subagent_timeout":
+      return stop("MANUAL", "SUBAGENT_TIMED_OUT", next.instruction);
 
     case "repair_verification":
       return stop("MANUAL", "VERIFICATION_REPAIR_AVAILABLE", next.instruction);
@@ -432,7 +481,9 @@ export function planAdvanceStep(next, facts) {
       return stop("MANUAL", "VERIFICATION_REPAIR_EXHAUSTED", next.instruction);
 
     case "done":
-      return stop("DONE", state.state === "COMPLETED" ? "COMPLETED" : "TERMINAL", next.instruction);
+      return stop("DONE", state.state === "COMPLETED" ? "COMPLETED" : "TERMINAL", next.instruction, {
+        review_timed_out_units: facts.review_timed_out_units || [],
+      });
 
     default:
       return stop("MANUAL", "UNSUPPORTED_ACTION", next?.instruction || `No deterministic step for ${action}.`);
@@ -758,6 +809,9 @@ function executeStep(plan, facts, runner) {
 
       return finish(run(argvFor(plan.to)), { route: plan.reason });
     }
+
+    case "authorize_final_verifying":
+      return finish(run(["run", "transition", "--to", "FINAL_VERIFYING"]));
 
     case "authorize_completed":
       return finish(run(["run", "transition", "--to", "COMPLETED"]));
