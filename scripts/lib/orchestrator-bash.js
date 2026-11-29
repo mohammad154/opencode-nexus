@@ -90,6 +90,29 @@ function tokenize(command) {
   return { ok: true, segments };
 }
 
+export function tokenizeOrchestratorBash(command) {
+  return tokenize(command);
+}
+
+/**
+ * Split an orchestrator-style bash command into independent segments so each
+ * piece can be permission checked separately (mirrors OpenCode's behavior
+ * of chaining commands).
+ */
+export function splitOrchestratorBash(command) {
+  const parsed = tokenize(command);
+  if (!parsed.ok) return parsed;
+  return {
+    ok: true,
+    segments: parsed.segments.map((seg) => ({
+      tokens: seg.tokens,
+      separator: seg.separator,
+      // Reconstruct a stable segment string for permission pattern matching.
+      text: seg.tokens.join(" "),
+    })),
+  };
+}
+
 const FIND_WRITE_OR_EXEC = /^(-delete|-exec|-execdir|-ok|-okdir|-fprint|-fprint0|-fprintf|-fls)$/;
 
 function assessGit(tokens, options) {

@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateContainedPath } from "./filesystem-boundary.js";
 import { isDirectFastPath, DIRECT_EDIT_LINE_LIMIT } from "./fast-path.js";
-import { assessOrchestratorBash } from "./orchestrator-bash.js";
+import { assessOrchestratorBash, splitOrchestratorBash } from "./orchestrator-bash.js";
 import { agentPermission, evaluatePermissionRules } from "./permission-match.js";
 import { protectedStateRoot } from "./protected-state.js";
 
@@ -30,13 +30,30 @@ function loadAgentBashRules(agent) {
  * or `git checkout *`) cannot widen those agents past their frontmatter.
  */
 export function assessAllowlistedBash(command, rules) {
-  const action = evaluatePermissionRules(rules, String(command || ""));
-  if (action === "allow") return { ok: true, action: "allow" };
-  return {
-    ok: false,
-    action: "deny",
-    reason: "command is outside this agent's bash allowlist",
-  };
+  const parsed = splitOrchestratorBash(command);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      action: "deny",
+      reason: parsed.reason || "invalid bash command",
+    };
+  }
+
+  // OpenCode permission matching is whole-command based; Always approvals
+  // can accidentally allow a chained command. We prevent that by checking
+  // every segment independently against the agent's allowlist.
+  for (const segment of parsed.segments) {
+    const action = evaluatePermissionRules(rules, segment.text);
+    if (action !== "allow") {
+      return {
+        ok: false,
+        action: "deny",
+        reason: "command is outside this agent's bash allowlist",
+      };
+    }
+  }
+
+  return { ok: true, action: "allow" };
 }
 
 const EDIT_TOOLS = new Set([

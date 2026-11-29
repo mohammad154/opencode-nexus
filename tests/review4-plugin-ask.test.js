@@ -259,3 +259,65 @@ test("the plugin still lets allowed checkouts and tests through", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("reviewer and plan-advisor bash guard blocks chained Always-enabled payloads", async () => {
+  const dir = repository();
+  try {
+    const plugin = await NexusPlugin({ worktree: dir });
+
+    const payloads = [
+      "git log && git -c alias.x='!touch /tmp/r6pwn' x",
+      "git status; git checkout HEAD .",
+      "git log | git -c core.pager='sh -c id' log",
+      "rg foo . && git checkout -- src/app.py",
+      "grep -r foo . || git -c alias.y='!id' y",
+      "git log & git -c alias.x='!touch /tmp/r6pwn2' x",
+      // Redirection and substitutions should be denied outright, even when
+      // the command text begins with an otherwise-allowed prefix.
+      "git status > out",
+      "git log $(echo pwn)",
+    ];
+
+    for (const agent of ["reviewer", "plan-advisor"]) {
+      const rules = agent === "reviewer" ? reviewerBash : planAdvisorBash;
+      const withAlways = {
+        ...rules,
+        "git -c *": "allow",
+        "git checkout *": "allow",
+      };
+
+      for (const command of payloads) {
+        assert.equal(
+          evaluatePermissionRules(withAlways, command),
+          "allow",
+          `${agent} OpenCode would allow ${command} after Always`,
+        );
+
+        const decision = assessToolEdit({
+          agent,
+          worktree: dir,
+          input: { tool: "bash" },
+          args: { command },
+        });
+        assert.equal(decision?.ok, false, `${agent} plugin must deny ${command}`);
+
+        await assert.rejects(
+          bash(plugin, command, agent),
+          /allowlist|outside this agent|invalid bash command|substitution|redirection/i,
+          command,
+        );
+      }
+
+      // A plain allowed command must still pass.
+      const allowedDecision = assessToolEdit({
+        agent,
+        worktree: dir,
+        input: { tool: "bash" },
+        args: { command: "git status" },
+      });
+      assert.equal(allowedDecision?.ok, true, `${agent} still allows git status`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
