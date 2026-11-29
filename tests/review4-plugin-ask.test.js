@@ -128,7 +128,14 @@ test("approving the prompted checkout restores that one path", () => {
     });
     const result = spawnSync("git", ["-C", dir, ...presented.split(" ").slice(1)], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(fs.readFileSync(path.join(dir, "README.md"), "utf8"), "readme\n");
+    // Do not require exact LF vs CRLF: core.autocrlf on Windows may rewrite
+    // the restored working tree. A clean status for the path is the restore.
+    const status = spawnSync("git", ["-C", dir, "status", "--porcelain", "--", "README.md"], {
+      encoding: "utf8",
+    });
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(status.stdout.trim(), "");
+    assert.match(fs.readFileSync(path.join(dir, "README.md"), "utf8"), /^readme\r?\n$/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
