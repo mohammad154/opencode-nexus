@@ -3,7 +3,8 @@
  * block. OpenCode 1.19 never calls the plugin `permission.ask` hook; the bash
  * tool prompts after `tool.execute.before` when the command text matches an
  * ask rule. Deny still throws. A path checkout is statically allowed, so the
- * hook rewrites only that ask onto the prompting command.
+ * hook rewrites only that ask onto `git checkout -- <path>`, whose Always
+ * prefix is `git checkout *` rather than `git -c *`.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -17,13 +18,21 @@ import {
   CHECKOUT_ASK_COMMAND,
   assessOrchestratorBash,
   commandForOrchestratorAsk,
+  openCodeGitAlwaysPattern,
   presentedBashPrompts,
 } from "../scripts/lib/orchestrator-bash.js";
+import { assessToolEdit } from "../scripts/lib/orchestrator-edit.js";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const orchestratorBash = agentPermission(
   fs.readFileSync(path.join(repoRoot, "agents", "orchestrator.md"), "utf8"),
+).bash;
+const reviewerBash = agentPermission(
+  fs.readFileSync(path.join(repoRoot, "agents", "reviewer.md"), "utf8"),
+).bash;
+const planAdvisorBash = agentPermission(
+  fs.readFileSync(path.join(repoRoot, "agents", "plan-advisor.md"), "utf8"),
 ).bash;
 
 function repository() {
@@ -51,10 +60,10 @@ function repository() {
   return dir;
 }
 
-async function bash(plugin, command) {
+async function bash(plugin, command, agent = "orchestrator") {
   const output = { args: { command } };
   await plugin["tool.execute.before"](
-    { sessionID: "orchestrator-session", agent: "orchestrator", tool: "bash" },
+    { sessionID: `${agent}-session`, agent, tool: "bash" },
     output,
   );
   return output.args.command;
@@ -74,6 +83,7 @@ test("an ask path checkout is handed to OpenCode's permission prompt", async () 
       assert.equal(presentedBashPrompts(presented, orchestratorBash), true, target);
       assert.equal(assessOrchestratorBash(`git checkout ${target}`, { worktree: dir }).action, "ask", target);
       assert.equal(assessOrchestratorBash(presented, { worktree: dir }).ok, false, target);
+      assert.equal(openCodeGitAlwaysPattern(presented), "git checkout *", target);
     }
     const output = { args: { cmd: "git checkout README.md" } };
     await plugin["tool.execute.before"](
@@ -141,18 +151,77 @@ test("approving the prompted checkout restores that one path", () => {
   }
 });
 
-test("an agent-typed git -c checkout stays a hard deny", async () => {
+test("an agent-typed git -c or git checkout -- stays a hard deny", async () => {
   const dir = repository();
   try {
     const plugin = await NexusPlugin({ worktree: dir });
     await assert.rejects(
       bash(plugin, `${CHECKOUT_ASK_COMMAND} README.md`),
+      /can discard work|flags/,
+    );
+    await assert.rejects(
+      bash(plugin, "git -c advice.detachedHead=false checkout README.md"),
       /git options before the subcommand/,
     );
     assert.equal(
       evaluatePermissionRules(orchestratorBash, "git -c core.pager=sh status"),
       "deny",
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the prompted checkout Always pattern is git checkout *, not git -c *", () => {
+  const presented = `${CHECKOUT_ASK_COMMAND} README.md`;
+  assert.equal(openCodeGitAlwaysPattern(presented), "git checkout *");
+  assert.notEqual(openCodeGitAlwaysPattern(presented), "git -c *");
+  assert.equal(
+    openCodeGitAlwaysPattern("git -c advice.detachedHead=false checkout README.md"),
+    "git -c *",
+  );
+});
+
+test("a simulated git -c * Always approval cannot widen the reviewer or plan-advisor", async () => {
+  const dir = repository();
+  try {
+    const plugin = await NexusPlugin({ worktree: dir });
+    const payloads = [
+      "git -c alias.x='!touch /tmp/pwned' x",
+      "git -c core.pager='sh -c id' log",
+      "git -c advice.detachedHead=false checkout HEAD .",
+      "git checkout HEAD .",
+      "git checkout -- README.md",
+    ];
+    for (const agent of ["reviewer", "plan-advisor"]) {
+      const rules = agent === "reviewer" ? reviewerBash : planAdvisorBash;
+      const withAlways = { ...rules, "git -c *": "allow", "git checkout *": "allow" };
+      for (const command of payloads) {
+        assert.equal(
+          evaluatePermissionRules(withAlways, command),
+          "allow",
+          `${agent} OpenCode would allow ${command} after Always`,
+        );
+        const decision = assessToolEdit({
+          agent,
+          worktree: dir,
+          input: { tool: "bash" },
+          args: { command },
+        });
+        assert.equal(decision?.ok, false, `${agent} plugin must deny ${command}`);
+        await assert.rejects(bash(plugin, command, agent), /allowlist|discard|options/, command);
+      }
+      assert.equal(
+        assessToolEdit({
+          agent,
+          worktree: dir,
+          input: { tool: "bash" },
+          args: { command: "git status" },
+        })?.ok,
+        true,
+        `${agent} still allows git status`,
+      );
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

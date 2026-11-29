@@ -74,7 +74,9 @@ export const ORCHESTRATOR_BASH_PROBES = [
   ["git branch -u origin/x", "ask", true],
   ["git checkout -b feature", "allow", true],
   ["git checkout -b feature main", "deny", true],
-  ["git checkout -- secrets.env", "deny", true],
+  // Static rules ask for `git checkout -- *` so the plugin can prompt; the
+  // checker still denies an agent-typed `--` form.
+  ["git checkout -- secrets.env", "deny", false],
   ["git checkout -p", "deny", true],
   ["git checkout HEAD .", "deny", true],
   ["git checkout HEAD src/app.py", "deny", true],

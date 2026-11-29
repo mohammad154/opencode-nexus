@@ -80,8 +80,9 @@ permission:
     "git checkout -b *": allow
     "git checkout -b * ?*": deny
     # A path checkout matches "git checkout *" allow. The plugin rewrites only
-    # that checker ask onto this command so OpenCode prompts in the session.
-    "git -c advice.detachedHead=false checkout *": ask
+    # that checker ask onto this form so OpenCode prompts. Always-allow then
+    # remembers "git checkout *", not "git -c *".
+    "git checkout -- *": ask
     "git merge*": allow
     "bash scripts/nexus-branch-cleanup.sh*": allow
     "bash scripts/nexus-branch-cleanup.sh*--force-discard*": ask

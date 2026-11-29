@@ -262,11 +262,13 @@ const RANK = { allow: 0, ask: 1, deny: 2 };
 /**
  * OpenCode's bash tool prompts when the command text matches an ask rule.
  * `git checkout <path>` matches the allow rule for a branch name, so the
- * plugin rewrites only that ask onto this form. `git -c` typed by the agent
- * is still denied above; this spelling is produced after the checker has
- * already returned ask for the original checkout.
+ * plugin rewrites only that ask onto this form. `--` is still a checker deny
+ * when the agent types it; this spelling is produced after ask so OpenCode
+ * can prompt. OpenCode's Always-allow prefix for git is the first two tokens
+ * (`git checkout *`), not `git -c *`, which would open other agents to
+ * config-driven shell execution.
  */
-export const CHECKOUT_ASK_COMMAND = "git -c advice.detachedHead=false checkout";
+export const CHECKOUT_ASK_COMMAND = "git checkout --";
 
 function quoteShellWord(token) {
   const text = String(token);
@@ -292,8 +294,23 @@ function joinRendered(segments) {
 
 function checkoutAskCommand(tokens) {
   if (tokens[0] !== "git" || tokens[1] !== "checkout") return null;
-  const rest = tokens.slice(2).map(quoteShellWord).join(" ");
-  return rest ? `${CHECKOUT_ASK_COMMAND} ${rest}` : CHECKOUT_ASK_COMMAND;
+  if (tokens.length !== 3) return null;
+  return `${CHECKOUT_ASK_COMMAND} ${quoteShellWord(tokens[2])}`;
+}
+
+/**
+ * OpenCode remembers Always-allow as the BashArity prefix plus ` *`.
+ * For git the arity is 2, so `git checkout -- path` becomes `git checkout *`.
+ *
+ * @param {string} command
+ * @returns {string|null}
+ */
+export function openCodeGitAlwaysPattern(command) {
+  const parsed = tokenize(command);
+  if (!parsed.ok || parsed.segments.length !== 1) return null;
+  const tokens = parsed.segments[0].tokens;
+  if (tokens[0] !== "git" || tokens.length < 2) return null;
+  return `git ${tokens[1]} *`;
 }
 
 /**
@@ -305,7 +322,7 @@ function checkoutAskCommand(tokens) {
  * stay unchanged. A path checkout, which the static rules allow, is rewritten
  * onto `CHECKOUT_ASK_COMMAND` so the same check prompts instead of running it.
  * The rewritten text is not passed through the checker: the checker denies
- * `git -c`, and this form exists only so an ask can be approved in the session.
+ * `--`, and this form exists only so an ask can be approved in the session.
  *
  * @param {string} command
  * @param {{ worktree?: string, rules?: Record<string, string> }} [options]
