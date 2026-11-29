@@ -1,9 +1,12 @@
 /**
  * Direct-mode orchestrator edits stay inside the worktree with no line cap.
  * Control-plane paths stay writable so the orchestrator can persist its own
- * state. Protected implementer paths cannot be escaped with `..` once the
- * path is resolved. Child Task dispatches are denied in direct mode.
+ * state, except CLI-owned run state (`.opencode/runs`, `.opencode/active-run`):
+ * direct mode trusts the mode recorded there, so only the nexus CLI may write
+ * it. Protected implementer paths cannot be escaped with `..` once the path is
+ * resolved. Child Task dispatches are denied in direct mode.
  */
+import fs from "node:fs";
 import path from "node:path";
 import { validateContainedPath } from "./filesystem-boundary.js";
 import { isDirectFastPath } from "./fast-path.js";
@@ -82,6 +85,28 @@ export function isOrchestratorControlPath(relative) {
     folded === ".opencode" ||
     folded.startsWith(".opencode/")
   );
+}
+
+const RUN_STATE_CONTROL_PATHS = [".opencode/runs", ".opencode/active-run"];
+
+export function isRunStateControlPath(relative) {
+  const file = String(relative || "").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+  return RUN_STATE_CONTROL_PATHS.some((prefix) => file === prefix || file.startsWith(`${prefix}/`));
+}
+
+function realpathOrAncestor(absolute) {
+  try {
+    return fs.realpathSync.native(absolute);
+  } catch {
+    const parent = path.dirname(absolute);
+    if (parent === absolute) return absolute;
+    return path.join(realpathOrAncestor(parent), path.basename(absolute));
+  }
+}
+
+function resolvesIntoRunState(worktree, absolute) {
+  const root = realpathOrAncestor(path.resolve(worktree));
+  return isRunStateControlPath(path.relative(root, realpathOrAncestor(absolute)));
 }
 
 export function isImplementerProtectedPath(relative) {
@@ -236,6 +261,14 @@ export function assessOrchestratorEdit({
       ok: false,
       action: "deny",
       reason: `edit violates filesystem boundary (${boundary.reason})`,
+      relative: located.relative,
+    };
+  }
+  if (isRunStateControlPath(located.relative) || resolvesIntoRunState(worktree, located.absolute)) {
+    return {
+      ok: false,
+      action: "deny",
+      reason: "orchestrator may not write Nexus run state (.opencode/runs, .opencode/active-run); only the nexus CLI writes it",
       relative: located.relative,
     };
   }
