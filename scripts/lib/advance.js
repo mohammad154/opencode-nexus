@@ -456,6 +456,8 @@ export function planAdvanceStep(next, facts) {
       });
     case "direct_execute":
       return stop("SELF", "DIRECT_EXECUTE", next.instruction);
+    case "direct_review":
+      return stop("SELF", "DIRECT_REVIEW", next.instruction);
     case "await_plan_advisor":
       return stop("AGENT", "PLAN_ADVISOR_OUTSTANDING", next.instruction, {
         dispatch: preparedDispatch("plan-advisor", facts, next),

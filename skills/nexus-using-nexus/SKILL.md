@@ -52,7 +52,7 @@ CREATED → BRAINSTORMING ↔ WAITING_FOR_USER → PLANNED
 
 ```bash
 nexus run init --run-id <id>
-nexus next                         # what to do right now (also injected every turn)
+nexus next                         # standard path: what to do right now (also injected every turn)
 nexus run transition --to BRAINSTORMING
 nexus run transition --to TASK_IMPACT_READY
 nexus run inspect --run-id <id>
@@ -60,8 +60,12 @@ nexus run inspect --run-id <id>
 
 Execution agents: **orchestrator**, **implementer**, **reviewer**. Planning-only
 advisor: **plan-advisor** (conditional; never in the implementation loop).
-Verification is deterministic provider execution, not a fourth agent. Follow
-`nexus next`: it sends `PENDING` to `nexus verify`, timeouts to
-`nexus verify --resume`, one eligible current sealed check failure through fresh
-impact and `TASK_IMPACT_READY`, and only a `PASSED` task verification to the
-reviewer. It never dispatches a verifier subagent.
+Verification is deterministic provider execution, not a fourth agent. On the
+**standard** path, follow `nexus next`: it sends `PENDING` to `nexus verify`,
+timeouts to `nexus verify --resume`, one eligible current sealed check failure
+through fresh impact and `TASK_IMPACT_READY`, and only a `PASSED` task
+verification to the reviewer. It never dispatches a verifier subagent.
+
+**Direct mode** is single-agent: no child Task dispatch, no per-turn `nexus next`
+injection, no orchestrator line cap. Edit and check in this session; self-review
+only after a second failure or HIGH/CRITICAL risk.
