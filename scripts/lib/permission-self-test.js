@@ -325,6 +325,12 @@ export function runPermissionSelfTest(options = {}) {
   );
   expectAction(
     errors,
+    "orchestrator active-run pointer deny",
+    orchestratorEdit("/app/.opencode/active-run"),
+    "deny",
+  );
+  expectAction(
+    errors,
     "implementer control-plane bash deny",
     implementerBashDecision("cat ~/.local/state/nexus-control/worktrees/x"),
     "deny",

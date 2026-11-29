@@ -15,6 +15,8 @@ permission:
     "**/AGENTS.md": allow
     ".opencode/runs/**": deny
     "**/.opencode/runs/**": deny
+    ".opencode/active-run": deny
+    "**/.opencode/active-run": deny
     "**/../**": deny
     "../**": deny
   bash:
