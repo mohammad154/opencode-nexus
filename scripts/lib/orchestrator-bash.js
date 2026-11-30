@@ -1,6 +1,7 @@
 /**
- * Orchestrator bash policy, enforced in the plugin before OpenCode's own
- * permission rules see the command.
+ * Orchestrator bash policy. Deny is enforced in the plugin before OpenCode's
+ * own permission rules see the command. Ask is presented to those rules so
+ * the bash tool can prompt in the session.
  *
  * The command is tokenized as a POSIX-like word list and every segment must
  * match an exact read-only form or a named workflow form. Anything the
@@ -12,6 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { evaluatePermissionRules } from "./permission-match.js";
 
 const DENY = (reason) => ({ ok: false, action: "deny", reason });
 
@@ -86,6 +88,29 @@ function tokenize(command) {
   }
   if (segments.length === 0) return { ok: false, reason: "bash command is missing" };
   return { ok: true, segments };
+}
+
+export function tokenizeOrchestratorBash(command) {
+  return tokenize(command);
+}
+
+/**
+ * Split an orchestrator-style bash command into independent segments so each
+ * piece can be permission checked separately (mirrors OpenCode's behavior
+ * of chaining commands).
+ */
+export function splitOrchestratorBash(command) {
+  const parsed = tokenize(command);
+  if (!parsed.ok) return parsed;
+  return {
+    ok: true,
+    segments: parsed.segments.map((seg) => ({
+      tokens: seg.tokens,
+      separator: seg.separator,
+      // Reconstruct a stable segment string for permission pattern matching.
+      text: seg.tokens.join(" "),
+    })),
+  };
 }
 
 const FIND_WRITE_OR_EXEC = /^(-delete|-exec|-execdir|-ok|-okdir|-fprint|-fprint0|-fprintf|-fls)$/;
@@ -256,6 +281,117 @@ function assessSegment(tokens, options) {
 }
 
 const RANK = { allow: 0, ask: 1, deny: 2 };
+
+/**
+ * OpenCode's bash tool prompts when the command text matches an ask rule.
+ * `git checkout <path>` matches the allow rule for a branch name, so the
+ * plugin rewrites only that ask onto this form. `--` is still a checker deny
+ * when the agent types it; this spelling is produced after ask so OpenCode
+ * can prompt. OpenCode's Always-allow prefix for git is the first two tokens
+ * (`git checkout *`), not `git -c *`, which would open other agents to
+ * config-driven shell execution.
+ */
+export const CHECKOUT_ASK_COMMAND = "git checkout --";
+
+function quoteShellWord(token) {
+  const text = String(token);
+  if (text.length > 0 && /^[A-Za-z0-9_@%+=:,./~-]+$/.test(text)) return text;
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+function renderSegment(tokens) {
+  return tokens.map(quoteShellWord).join(" ");
+}
+
+function joinRendered(segments) {
+  let command = "";
+  for (const segment of segments) {
+    command += segment.shown;
+    if (!segment.separator) continue;
+    command += segment.separator === "&&" || segment.separator === "||"
+      ? ` ${segment.separator} `
+      : `${segment.separator} `;
+  }
+  return command;
+}
+
+function checkoutAskCommand(tokens) {
+  if (tokens[0] !== "git" || tokens[1] !== "checkout") return null;
+  if (tokens.length !== 3) return null;
+  return `${CHECKOUT_ASK_COMMAND} ${quoteShellWord(tokens[2])}`;
+}
+
+/**
+ * OpenCode remembers Always-allow as the BashArity prefix plus ` *`.
+ * For git the arity is 2, so `git checkout -- path` becomes `git checkout *`.
+ *
+ * @param {string} command
+ * @returns {string|null}
+ */
+export function openCodeGitAlwaysPattern(command) {
+  const parsed = tokenize(command);
+  if (!parsed.ok || parsed.segments.length !== 1) return null;
+  const tokens = parsed.segments[0].tokens;
+  if (tokens[0] !== "git" || tokens.length < 2) return null;
+  return `git ${tokens[1]} *`;
+}
+
+/**
+ * Command text OpenCode's bash tool should see for a checker ask.
+ *
+ * On OpenCode 1.19 the plugin `permission.ask` hook is never called. The bash
+ * tool prompts from its own permission check after `tool.execute.before`, and
+ * that check uses the command text. Commands that are already an ask rule
+ * stay unchanged. A path checkout, which the static rules allow, is rewritten
+ * onto `CHECKOUT_ASK_COMMAND` so the same check prompts instead of running it.
+ * The rewritten text is not passed through the checker: the checker denies
+ * `--`, and this form exists only so an ask can be approved in the session.
+ *
+ * @param {string} command
+ * @param {{ worktree?: string, rules?: Record<string, string> }} [options]
+ * @returns {string}
+ */
+export function commandForOrchestratorAsk(command, options = {}) {
+  const parsed = tokenize(command);
+  if (!parsed.ok) return command;
+  const rules = options.rules;
+  let changed = false;
+  const rendered = [];
+  for (const segment of parsed.segments) {
+    const text = renderSegment(segment.tokens);
+    const decision = assessSegment(segment.tokens, options);
+    let shown = text;
+    const staticAction = rules ? evaluatePermissionRules(rules, text) : "ask";
+    if (decision.ok && decision.action === "ask" && staticAction !== "ask") {
+      const prompted = checkoutAskCommand(segment.tokens);
+      if (prompted && (!rules || evaluatePermissionRules(rules, prompted) === "ask")) {
+        shown = prompted;
+        changed = true;
+      }
+    }
+    rendered.push({ shown, separator: segment.separator });
+  }
+  return changed ? joinRendered(rendered) : command;
+}
+
+/**
+ * True when OpenCode's bash tool will prompt for this command text.
+ * The tool evaluates each simple command, not the saved "always" pattern.
+ *
+ * @param {string} command
+ * @param {Record<string, string>} rules
+ */
+export function presentedBashPrompts(command, rules) {
+  const parsed = tokenize(command);
+  if (!parsed.ok || !rules) return false;
+  let sawAsk = false;
+  for (const segment of parsed.segments) {
+    const action = evaluatePermissionRules(rules, renderSegment(segment.tokens));
+    if (action === "deny") return false;
+    if (action === "ask") sawAsk = true;
+  }
+  return sawAsk;
+}
 
 /**
  * @param {string} command

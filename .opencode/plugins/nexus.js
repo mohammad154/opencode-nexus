@@ -14,6 +14,11 @@ import {
   assessUnknownAgentEdit,
   editToolName,
 } from "../../scripts/lib/orchestrator-edit.js";
+import {
+  commandForOrchestratorAsk,
+  presentedBashPrompts,
+} from "../../scripts/lib/orchestrator-bash.js";
+import { agentPermission } from "../../scripts/lib/permission-match.js";
 import { isDirectFastPath } from "../../scripts/lib/fast-path.js";
 import { readInstalledModels as readModelLayers } from "../../scripts/lib/installed-models.js";
 import {
@@ -26,6 +31,18 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const skillsDir = path.resolve(__dirname, "../../skills");
 const defaultModelsFile = path.resolve(__dirname, "../../config/default-models.json");
+const orchestratorAgentFile = path.resolve(__dirname, "../../agents/orchestrator.md");
+
+let cachedOrchestratorBashRules;
+
+function orchestratorBashRules() {
+  if (!cachedOrchestratorBashRules) {
+    cachedOrchestratorBashRules = agentPermission(
+      fs.readFileSync(orchestratorAgentFile, "utf8"),
+    ).bash || {};
+  }
+  return cachedOrchestratorBashRules;
+}
 
 function readInstalledModels() {
   return readModelLayers({ defaultFile: defaultModelsFile });
@@ -385,10 +402,27 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
       if (decision && decision.ok === false) {
         throw new Error(decision.reason || "Nexus blocked this edit");
       }
+      // OpenCode 1.19 does not call the permission.ask hook. The bash tool
+      // prompts after this hook when the command text matches an ask rule.
+      // Deny still throws. Ask is handed to that prompt, rewritten only when
+      // the static rules would otherwise allow it (a path checkout).
       if (decision && decision.action === "ask") {
-        throw new Error(
-          `Nexus needs the user to approve this command first: ${decision.reason || "it needs approval"}. Ask the user to run it, or use a branch or commit switch instead.`,
-        );
+        const args = output?.args;
+        const key = typeof args?.command === "string"
+          ? "command"
+          : typeof args?.cmd === "string"
+            ? "cmd"
+            : null;
+        const rules = orchestratorBashRules();
+        const presented = key
+          ? commandForOrchestratorAsk(args[key], { worktree, rules })
+          : "";
+        if (!key || !presentedBashPrompts(presented, rules)) {
+          throw new Error(
+            "Nexus blocked this command because OpenCode would not show a permission prompt for it.",
+          );
+        }
+        args[key] = presented;
       }
     },
 

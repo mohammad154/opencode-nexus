@@ -8,11 +8,56 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { validateContainedPath } from "./filesystem-boundary.js";
 import { isDirectFastPath } from "./fast-path.js";
-import { assessOrchestratorBash } from "./orchestrator-bash.js";
+import { assessOrchestratorBash, splitOrchestratorBash } from "./orchestrator-bash.js";
+import { agentPermission, evaluatePermissionRules } from "./permission-match.js";
 import { protectedStateRoot } from "./protected-state.js";
 import { normalizeSubagentRole } from "./subagent-budget.js";
+
+const AGENTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "agents");
+const allowlistedBashRules = new Map();
+
+function loadAgentBashRules(agent) {
+  if (allowlistedBashRules.has(agent)) return allowlistedBashRules.get(agent);
+  const file = path.join(AGENTS_DIR, `${agent}.md`);
+  const rules = agentPermission(fs.readFileSync(file, "utf8")).bash || {};
+  allowlistedBashRules.set(agent, rules);
+  return rules;
+}
+
+/**
+ * Reviewer and plan-advisor are read-only allowlists. Enforce them in the
+ * plugin so an instance-wide OpenCode Always-allow (for example `git -c *`
+ * or `git checkout *`) cannot widen those agents past their frontmatter.
+ */
+export function assessAllowlistedBash(command, rules) {
+  const parsed = splitOrchestratorBash(command);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      action: "deny",
+      reason: parsed.reason || "invalid bash command",
+    };
+  }
+
+  // OpenCode permission matching is whole-command based; Always approvals
+  // can accidentally allow a chained command. We prevent that by checking
+  // every segment independently against the agent's allowlist.
+  for (const segment of parsed.segments) {
+    const action = evaluatePermissionRules(rules, segment.text);
+    if (action !== "allow") {
+      return {
+        ok: false,
+        action: "deny",
+        reason: "command is outside this agent's bash allowlist",
+      };
+    }
+  }
+
+  return { ok: true, action: "allow" };
+}
 
 const EDIT_TOOLS = new Set([
   "edit",
@@ -345,6 +390,9 @@ export function assessToolEdit({ agent, worktree, input = {}, args = {}, runStat
     const command = args.command || args.cmd || "";
     if (agent === "orchestrator") return assessOrchestratorBash(command, { worktree });
     if (agent === "implementer") return assessImplementerBash(command, { env });
+    if (agent === "reviewer" || agent === "plan-advisor") {
+      return assessAllowlistedBash(command, loadAgentBashRules(agent));
+    }
     return null;
   }
   if (!EDIT_TOOLS.has(tool)) return null;

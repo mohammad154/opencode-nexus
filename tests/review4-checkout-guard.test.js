@@ -125,7 +125,12 @@ test("case-folding platforms admit -B only in the static layer, and the checker 
 test("OpenCode's static rules never allow a checkout the checker denies", () => {
   for (const command of DENIED) {
     if (staticCaseFoldGap(command)) continue;
-    assert.equal(evaluatePermissionRules(orchestratorBash, command), "deny", command);
+    const action = evaluatePermissionRules(orchestratorBash, command);
+    // `git checkout -- <path>` is ask so the plugin can present a prompt; the
+    // checker still denies an agent-typed `--` form. Everything else stays deny.
+    assert.notEqual(action, "allow", command);
+    if (command.startsWith("git checkout -- ")) assert.equal(action, "ask", command);
+    else assert.equal(action, "deny", command);
   }
   for (const command of ALLOWED) {
     assert.equal(evaluatePermissionRules(orchestratorBash, command), "allow", command);
