@@ -206,7 +206,7 @@ test("standard-path child watchdog aborts the child and records TIMED_OUT", asyn
     { tool: "task", callID: "call-r1", sessionID: "parent" },
     { args: { agent: "reviewer" } },
   );
-  watchdog.noteChildSession("parent", "child-reviewer");
+  watchdog.noteChildSession("parent", "child-reviewer", "call-r1");
   assert.equal(timers.length, 1);
   timers[0]();
   await new Promise((resolve) => setImmediate(resolve));

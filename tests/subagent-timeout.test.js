@@ -17,8 +17,9 @@ function tempRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "nexus-timeout-"));
 }
 
-test("a fake timer writes TIMED_OUT only after the call returns when abort cannot run", () => {
+test("a deadline records TIMED_OUT before the call returns, even without a child", async (t) => {
   const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const aborted = [];
   const timers = [];
   const watchdog = createSubagentWatchdog({
@@ -34,28 +35,31 @@ test("a fake timer writes TIMED_OUT only after the call returns when abort canno
       return Promise.resolve({ aborted: true });
     },
     onTimeout(event) {
-      recordSubagentTimeout(root, { ...event, run_id: "run-1", unit: "unit-1" });
+      recordSubagentTimeout(root, event);
     },
   });
-  watchdog.noteChildSession("parent", "parent");
   watchdog.before(
     { tool: "task", callID: "call-1", sessionID: "parent" },
-    { args: { agent: "plan-advisor" } },
+    { args: { agent: "plan-advisor", task_id: "resumed-child" } },
+    { run_id: "run-1", unit: "unit-1", dispatch_revision: 3 },
   );
   assert.equal(timers.length, 1);
   timers[0]();
-  assert.equal(readSubagentTimeouts(root, "run-1")["plan-advisor"], undefined);
   assert.deepEqual(aborted, []);
-  assert.equal(watchdog.after({ callID: "call-1" }), false);
   const saved = readSubagentTimeouts(root, "run-1");
   assert.equal(saved["plan-advisor"].status, "TIMED_OUT");
   assert.equal(saved["plan-advisor"].attempts, 1);
   assert.equal(saved["plan-advisor"].run_id, "run-1");
+  assert.equal(saved["plan-advisor"].dispatch_revision, 3);
+  watchdog.noteChildSession("parent", "parent", "call-1");
+  watchdog.noteChildSession("parent", "resumed-child", "call-1");
+  await Promise.resolve();
+  assert.deepEqual(aborted, ["resumed-child"]);
+  assert.equal(watchdog.after({ sessionID: "parent", callID: "call-1" }), false);
   assert.equal(
     fs.existsSync(path.join(root, ".opencode", "handoffs", "plan-advisor-timeout.json")),
     false,
   );
-  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test("a timed-out advisor is skipped and a sealed reviewer is accepted", () => {

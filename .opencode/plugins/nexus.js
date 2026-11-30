@@ -351,17 +351,7 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
     budgets: loadRoleBudgets(readInstalledModels()),
     abortChild: (sessionID) => abortSubagentSession(client, sessionID),
     onTimeout(event) {
-      try {
-        const runState = worktree ? latestActiveRunState(worktree) : null;
-        if (!worktree || !runState?.run_id || !event.callID) return;
-        recordSubagentTimeout(worktree, {
-          ...event,
-          run_id: runState.run_id,
-          unit: runState.current_unit || "unit-1",
-        });
-      } catch {
-        // The watchdog also swallows callback errors. A timeout must not crash the host.
-      }
+      recordSubagentTimeout(worktree, event);
     },
   });
   const configDir =
@@ -369,6 +359,7 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
     path.join(homeDir, ".config", "opencode");
 
   return {
+    dispose: async () => watchdog.dispose(),
     config: async (config) => {
       config.skills = config.skills || {};
       config.skills.paths = config.skills.paths || [];
@@ -394,7 +385,6 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
       const tool = editToolName(input);
       const args = output?.args || input?.args || {};
       if (sessionID && agent) sessionAgents.set(sessionID, agent);
-      watchdog.before(input, output);
       if (!worktree) return;
       const runState = latestActiveRunState(worktree);
       const decision =
@@ -409,6 +399,13 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
         });
       if (decision && decision.ok === false) {
         throw new Error(decision.reason || "Nexus blocked this edit");
+      }
+      if (tool === "task" && agent === "orchestrator" && runState?.run_id) {
+        watchdog.before(input, output, {
+          run_id: runState.run_id,
+          unit: runState.current_unit || "unit-1",
+          dispatch_revision: runState._revision,
+        });
       }
       if (
         typeof replyPermission === "function" &&
@@ -450,12 +447,15 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
       }
     },
 
-    "tool.execute.after": async (input) => {
+    "tool.execute.after": async (input, output) => {
       const parent = input?.sessionID || input?.sessionId || null;
       directEdits.delete(editKey(parent, input?.callID));
-      const child = input?.metadata?.sessionID || input?.metadata?.sessionId || null;
-      if (parent && child) watchdog.noteChildSession(parent, child);
-      watchdog.after(input);
+      if (input?.tool !== "task") return;
+      const meta = output?.metadata;
+      if (meta?.background === true) {
+        watchdog.noteChildSession(parent, meta.sessionID || meta.sessionId, input.callID);
+      }
+      watchdog.after(input, { background: meta?.background === true });
     },
 
     "permission.ask": async (input, output) => {
@@ -508,10 +508,27 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
         }
         return;
       }
-      const info = properties.info || {};
-      const parent = info.parentID || properties.parentID || null;
-      const child = info.id || properties.sessionID || null;
-      if (parent && child) watchdog.noteChildSession(parent, child);
+      const eventType = input?.event?.type;
+      if (eventType === "session.idle" || (eventType === "session.status" && properties.status?.type === "idle")) {
+        watchdog.childIdle(properties.sessionID);
+        return;
+      }
+      const part = properties.part;
+      if (eventType === "message.part.updated" && part?.type === "tool") {
+        const status = part.state?.status;
+        if (status === "error" || status === "completed") {
+          directEdits.delete(editKey(part.sessionID, part.callID));
+        }
+        if (part.tool !== "task") return;
+        for (const callID of new Set([part.callID, part.id])) {
+          const meta = part.state?.metadata;
+          if (status === "running" && meta) {
+            watchdog.noteChildSession(part.sessionID, meta.sessionID || meta.sessionId, callID);
+          } else if (status === "error") {
+            watchdog.after({ sessionID: part.sessionID, callID });
+          }
+        }
+      }
     },
 
     "experimental.chat.messages.transform": async (input, output) => {

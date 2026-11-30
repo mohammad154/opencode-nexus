@@ -5,6 +5,8 @@ import os from "os";
 import path from "path";
 import { NexusPlugin } from "../../.opencode/plugins/nexus.js";
 import { buildRunGateReminder } from "../../scripts/lib/run-gate.js";
+import { createEmptyRunState, writeRunState } from "../../scripts/lib/migrate-artifacts.js";
+import { readSubagentTimeouts } from "../../scripts/lib/subagent-budget.js";
 
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -494,7 +496,6 @@ test("OpenCode permission requests receive a one-time reply only for a current d
   const plugin = await NexusPlugin({ worktree, client: {
     postSessionIdPermissionsPermissionId: async (reply) => replies.push(reply),
   } });
-  const { createEmptyRunState, writeRunState } = await import("../../scripts/lib/migrate-artifacts.js");
   let state = writeRunState(worktree, createEmptyRunState("direct", {
     state: "IMPLEMENTING", fast_path: { mode: "direct", enabled: true },
     allowed_files: ["src/app.js"],
@@ -529,4 +530,39 @@ test("OpenCode permission requests receive a one-time reply only for a current d
   await edit("wrong-phase", "src/app.js");
   await ask("wrong-phase", "src/app.js");
   assert.equal(replies.length, 1);
+});
+
+test("a Task timeout follows its dispatch across changes to the worktree's active run", async (t) => {
+  const worktree = tempDir("nexus-task-dispatch-");
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  const callbacks = [];
+  t.mock.method(globalThis, "setTimeout", (callback) => { callbacks.push(callback); return 1; });
+  const aborted = [];
+  const plugin = await NexusPlugin({ worktree, client: { session: {
+    abort: async ({ path }) => aborted.push(path.id),
+  } } });
+  const first = writeRunState(worktree, createEmptyRunState("first", {
+    state: "IMPLEMENTING", current_unit: "unit-2",
+  }));
+  await plugin["tool.execute.before"](
+    { tool: "task", sessionID: "parent", callID: "task-call", agent: "orchestrator" },
+    { args: { subagent_type: "implementer", task_id: "child" } },
+  );
+  await plugin.event({ event: {
+    type: "message.part.updated",
+    properties: { part: {
+      type: "tool", tool: "task", sessionID: "parent", callID: "task-call",
+      state: { status: "running", metadata: { sessionId: "child" } },
+    } },
+  } });
+  writeRunState(worktree, createEmptyRunState("second"));
+  assert.equal(callbacks.length, 1);
+  callbacks[0]();
+  const record = readSubagentTimeouts(worktree, "first", "unit-2").implementer;
+  assert.equal(record?.call_id, "task-call");
+  assert.equal(record?.dispatch_revision, first._revision);
+  assert.deepEqual(readSubagentTimeouts(worktree, "second"), {});
+  await Promise.resolve();
+  assert.deepEqual(aborted, ["child"]);
+  await plugin.dispose();
 });

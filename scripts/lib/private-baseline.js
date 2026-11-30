@@ -377,7 +377,10 @@ export function ensurePrivateBaseline(worktree, options = {}) {
   const env = options.env || process.env;
   const maxFileBytes = Number(options.maxFileBytes) > 0 ? Number(options.maxFileBytes) : DEFAULT_MAX_FILE_BYTES;
   const version = run(gitBin, ["--version"], root, env);
-  if (gitMissing(version)) return writeContentHashBaseline(root, { runId });
+  if (gitMissing(version)) {
+    if (options.allowContentHash !== false) return writeContentHashBaseline(root, { runId });
+    return { ok: false, code: "GIT_REQUIRED", message: "Nexus run init requires Git on PATH to seal and verify edits." };
+  }
 
   const inside = run(gitBin, ["rev-parse", "--is-inside-work-tree"], root, env);
   const gitDir = path.join(root, ".git");

@@ -194,6 +194,14 @@ test("a missing git binary records a content-hash baseline and plan-check accept
     assert.equal(result.warnings.some((warning) => warning.code === "PRIVATE_BASELINE_COMMIT"), true);
     assert.equal(result.ok, true, JSON.stringify(result.errors));
     assert.match(result.plan_commit, /^content-hash:/);
+
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^path$/i.test(key)));
+    const init = spawnSync(process.execPath, [runCli, "init", "--run-id", "cli-gitless"], {
+      cwd: root, env: { ...env, PATH: root, NEXUS_WORKTREE: root }, encoding: "utf8",
+    });
+    assert.equal(init.status, 2, init.stdout);
+    assert.match(init.stderr, /requires Git on PATH/);
+    assert.equal(fs.existsSync(path.join(root, ".opencode", "runs", "cli-gitless", "state.json")), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

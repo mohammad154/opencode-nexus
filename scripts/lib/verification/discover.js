@@ -212,6 +212,10 @@ export function isTargetedVerificationStep(candidate) {
 function canonicalizeTargetedStep(candidate, target) {
   const args = Array.isArray(candidate?.args) ? candidate.args : [];
   const marker = args.indexOf("--");
+  const command = path.basename(String(candidate?.command || "")).toLowerCase();
+  if (command === "go" || command === "go.exe") {
+    return { ...candidate, args: ["test", goTestPackage(target.path)], target: target.path };
+  }
   // The first -- is the explicit boundary used by package runners. Discard
   // every unvalidated positional argument after it and insert only the path
   // that was resolved and checked above.
@@ -223,7 +227,6 @@ function canonicalizeTargetedStep(candidate, target) {
     // positional paths from runner-specific arguments. Preserve only the
     // package script selector for the common package runners; all other
     // targeted commands receive the validated path as their sole argument.
-    const command = path.basename(String(candidate?.command || "")).toLowerCase();
     const packageRunner = new Set(["npm", "pnpm", "yarn", "bun"]).has(command);
     canonicalArgs =
       packageRunner && typeof args[0] === "string"
@@ -237,6 +240,7 @@ function canonicalizeTargetedStep(candidate, target) {
 export function filterVerificationPlan(worktree, plan = {}, options = {}) {
   const policy = options.policy || loadScopePolicy(worktree);
   const steps = [];
+  const goPackages = new Set();
   const ignored_targets = Array.isArray(plan.ignored_targets)
     ? [...plan.ignored_targets]
     : [];
@@ -252,7 +256,13 @@ export function filterVerificationPlan(worktree, plan = {}, options = {}) {
       ignored_targets.push(target);
       continue;
     }
-    steps.push(canonicalizeTargetedStep(candidate, target));
+    const step = canonicalizeTargetedStep(candidate, target);
+    if (/^go(?:\.exe)?$/i.test(path.basename(step.command || ""))) {
+      const pkg = step.args[1];
+      if (goPackages.has(pkg)) continue;
+      goPackages.add(pkg);
+    }
+    steps.push(step);
   }
   return { ...plan, steps, ignored_targets };
 }
@@ -371,8 +381,14 @@ export function applyLadder(steps, options = {}) {
   };
 }
 
+function goTestPackage(target) {
+  const directory = path.posix.dirname(target);
+  return directory === "." ? "." : `./${directory}`;
+}
+
 function relatedTestSteps(ecosystem, targets = []) {
   const steps = [];
+  const goPackages = new Set();
   for (const rel of targets) {
     const id = `related:${rel}`;
     if (ecosystem === "node") {
@@ -380,9 +396,10 @@ function relatedTestSteps(ecosystem, targets = []) {
     } else if (ecosystem === "python") {
       steps.push(step(id, "pytest", [rel], "targeted-test", { target: rel }));
     } else if (ecosystem === "go") {
-      const slash = rel.lastIndexOf("/");
-      const dir = slash >= 0 ? rel.slice(0, slash) : ".";
-      const pkg = dir === "." || dir === "" ? "." : `./${dir}`;
+      if (!rel.endsWith("_test.go")) continue;
+      const pkg = goTestPackage(rel);
+      if (goPackages.has(pkg)) continue;
+      goPackages.add(pkg);
       steps.push(step(id, "go", ["test", pkg], "targeted-test", { target: rel }));
     } else if (ecosystem === "rust") {
       steps.push(step(id, "cargo", ["test", "--", rel], "targeted-test", { target: rel }));

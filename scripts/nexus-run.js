@@ -334,7 +334,7 @@ function cmdInit(flags) {
     workflow: "default",
   });
   const root = worktree();
-  const baseline = ensurePrivateBaseline(root, { runId: id });
+  const baseline = ensurePrivateBaseline(root, { runId: id, allowContentHash: false });
   if (!baseline.ok) {
     console.error(baseline.message || "Private git baseline failed.");
     process.exit(2);

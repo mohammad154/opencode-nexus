@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
+import { spawnSync } from "node:child_process";
 import {
   createVerificationProvider,
   resolveVerificationTimeouts,
@@ -405,4 +406,26 @@ test("a lint pass cannot satisfy a required full suite", (t) => {
   assert.ok(result.results.some((step) => step.id === "lint" && step.pass));
   assert.equal(result.ok, false);
   assert.equal(result.code, "REQUIRED_FULL_SUITE_UNAVAILABLE");
+});
+
+test("Go targeted verification runs each validated package once", (t) => {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-go-target-"));
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(worktree, "pkg"));
+  fs.writeFileSync(path.join(worktree, "go.mod"), "module example.org/nexus\n\ngo 1.18\n");
+  const targets = ["pkg/first_test.go", "pkg/second_test.go"];
+  for (const [i, target] of targets.entries()) {
+    fs.writeFileSync(path.join(worktree, target), `package pkg\nimport "testing"\nfunc TestCase${i}(t *testing.T) {}\n`);
+  }
+  const provider = createVerificationProvider();
+  const plan = provider.discover({ worktree, risk: "LOW", related_tests: targets });
+  const targeted = plan.steps.filter((step) => step.kind === "targeted-test");
+  assert.equal(targeted.length, 1);
+  assert.deepEqual(targeted[0].args, ["test", "./pkg"]);
+  if (spawnSync("go", ["version"]).status === 0) {
+    const result = provider.run({ worktree, plan });
+    assert.equal(result.ok, true, JSON.stringify(result.results));
+    assert.deepEqual(result.results.filter((step) => step.id.startsWith("related:"))
+      .map((step) => step.argv), [["go", "test", "./pkg"]]);
+  }
 });

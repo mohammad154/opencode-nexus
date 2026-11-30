@@ -211,7 +211,7 @@ export function preparedDispatch(agent, facts, next) {
       run_id: state.run_id || null,
       unit_or_task: facts.unit?.id || state.current_unit || null,
       branch: state.branch || facts.branch,
-      base_commit: state.run_base_commit || state.head_commit || null,
+      base_commit: state.head_commit || facts.head_commit || null,
       user_outcome: facts.unit?.user_outcome || null,
       acceptance_criteria: facts.unit_acceptance.length
         ? facts.unit_acceptance
