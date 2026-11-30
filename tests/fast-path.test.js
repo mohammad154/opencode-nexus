@@ -174,11 +174,16 @@ test("direct mode can verify an orchestrator edit without an implementer handoff
   });
   assert.equal(started.ok, true, JSON.stringify(started.errors));
   const verified = transition(started.state, "VERIFYING", {
-    direct_seal: { commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    direct_seal: { commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: ["src/app.js"] },
   });
   assert.equal(verified.ok, true, JSON.stringify(verified.errors));
   assert.equal(verified.state.state, "VERIFYING");
   assert.equal(verified.state.implementer_commit, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  const rejected = transition(started.state, "VERIFYING", {
+    direct_seal: { commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: ["other.js"] },
+  });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.errors.join(" "), /approved scope/);
 });
 
 test("direct mode does not jump from task VERIFYING to COMPLETED", () => {

@@ -210,8 +210,9 @@ test("M4 parallel tasks abort the child that belongs to the timed-out call", asy
   });
   watchdog.before({ tool: "task", callID: "c1", sessionID: "parent" }, { args: { agent: "implementer" } });
   watchdog.before({ tool: "task", callID: "c2", sessionID: "parent" }, { args: { agent: "implementer" } });
-  watchdog.noteChildSession("parent", "childA");
-  watchdog.noteChildSession("parent", "childB");
+  watchdog.noteChildSession("parent", "childB", "c2");
+  watchdog.noteChildSession("parent", "childB", "c2");
+  watchdog.noteChildSession("parent", "childA", "c1");
   timers.get(1)();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(aborted, ["childA"]);

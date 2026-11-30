@@ -434,7 +434,7 @@ test("Phase 2: a passing TDD green run satisfies the identical verification step
           base_commit: repository.base,
           implementer_commit: repository.head,
           runner: (candidate, worktree, _commit, phase) => {
-            if (phase === "red") return { status: 1, stdout: "red", stderr: "" };
+            if (phase === "red") return { status: 1, stdout: "AssertionError", stderr: "" };
             const result = spawnSync(candidate.command, candidate.args, {
               cwd: worktree,
               encoding: "utf8",
@@ -495,7 +495,7 @@ test("Phase 2: TDD green is not reused when the workspace changed during measure
           base_commit: repository.base,
           implementer_commit: repository.head,
           runner: (candidate, worktree, _commit, phase) => {
-            if (phase === "red") return { status: 1, stdout: "red", stderr: "" };
+            if (phase === "red") return { status: 1, stdout: "AssertionError", stderr: "" };
             const result = spawnSync(candidate.command, candidate.args, {
               cwd: worktree,
               encoding: "utf8",

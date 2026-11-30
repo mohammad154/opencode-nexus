@@ -226,7 +226,10 @@ test("the CLI refuses an out-of-scope direct edit with DIRECT_SCOPE_DRIFT and re
 
     fs.writeFileSync(path.join(root, "src", "app.js"), "export const value = 2;\n");
     fs.writeFileSync(path.join(root, "src", "other.js"), "export const other = 2;\n");
-    const refused = run(["transition", "--run-id", "scope-cli", "--to", "VERIFYING"]);
+    const refused = run([
+      "transition", "--run-id", "scope-cli", "--to", "VERIFYING", "--json",
+      JSON.stringify({ allowed_files: ["src/app.js", "src/other.js"] }),
+    ]);
     assert.equal(refused.status, 2, refused.stdout);
     const body = JSON.parse(refused.stderr);
     assert.equal(body.code, "DIRECT_SCOPE_DRIFT");

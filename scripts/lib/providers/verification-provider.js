@@ -22,6 +22,7 @@ import {
 } from "../evidence-identity.js";
 import { validateContainedPath } from "../filesystem-boundary.js";
 import { resolveExecutable } from "../resolve-executable.js";
+import { isTestPath } from "../impact/tests.js";
 
 export { resolveExecutable } from "../resolve-executable.js";
 
@@ -110,7 +111,7 @@ function timeoutKeyForStep(step = {}) {
 function gitRevParse(worktree, rev = "HEAD") {
   if (!worktree) return null;
   try {
-    const r = spawnSync("git", ["rev-parse", rev], {
+    const r = spawnSync("git", ["rev-parse", "--verify", "--end-of-options", rev], {
       cwd: worktree,
       encoding: "utf8",
     });
@@ -150,6 +151,49 @@ function runnerOutput(result) {
   const stderr = result.stderr ? String(result.stderr) : "";
   const error = runnerErrorMessage(result.error);
   return stdout + stderr + (error && !stderr ? error : "");
+}
+
+function redExecution(baseWorktree, candidate, base, head, step, runner) {
+  if (!base || !head || gitRevParse(candidate, "HEAD") !== head) {
+    throw new Error("TDD requires the candidate worktree at the implementation commit and a baseline commit");
+  }
+  const baseline = gitRevParse(candidate, `${base}^{commit}`);
+  if (!baseline) throw new Error("could not resolve the TDD baseline commit");
+  const changed = spawnSync("git", ["diff", "--name-only", "--no-renames", "-z", baseline, head, "--"], {
+    cwd: candidate, encoding: "utf8",
+  });
+  if (changed.status !== 0) throw new Error("could not list changed tests and fixtures");
+  const files = changed.stdout.split("\0").filter((file) =>
+    file && (file === step.target || isTestPath(file) ||
+      /(^|\/)(?:fixtures|__fixtures__|testdata|snapshots|__snapshots__)\//.test(file)),
+  );
+  if (baseWorktree && !files.length && gitRevParse(baseWorktree, "HEAD") === baseline) {
+    return runner(step, baseWorktree);
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-tdd-base-"));
+  try {
+    const checkout = spawnSync("git", ["worktree", "add", "--detach", tempDir, baseline], {
+      cwd: candidate, encoding: "utf8",
+    });
+    if (checkout.status !== 0) throw new Error("could not check out the TDD baseline");
+    if (files.length) {
+      const overlay = spawnSync("git", [
+        "--literal-pathspecs", "restore", `--source=${head}`, "--staged", "--worktree",
+        "--pathspec-from-file=-", "--pathspec-file-nul",
+      ], { cwd: tempDir, input: files.join("\0") + "\0", encoding: "utf8" });
+      if (overlay.status !== 0) throw new Error("could not copy candidate tests and fixtures to the TDD baseline");
+    }
+    return runner(step, tempDir);
+  } finally {
+    spawnSync("git", ["worktree", "remove", "--force", tempDir], { cwd: candidate });
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+function assertionFailed(output) {
+  return !/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ModuleNotFoundError|ImportError)\b|^Could not find ['"]|^ERROR (?:collecting|file or directory not found)/im.test(output) &&
+    /\b(?:AssertionError|ERR_ASSERTION)\b|^E\s+assert\b|\bassertion(?: `[^\n]+`)? failed\b/im.test(output);
 }
 
 function runnerEvidence(result) {
@@ -384,12 +428,19 @@ export function createVerificationProvider(providerOptions = {}) {
         (r) => r.status !== "UNAVAILABLE" && r.status !== "SKIPPED",
       );
       const hasExecutedChecks = executed.length > 0;
+      const fullSuiteUnavailable = plan.ladder?.require_full === true &&
+        !plan.steps.some((step) =>
+          (step.kind === "test" || step.id === "test") &&
+          !isTargetedVerificationStep(step) &&
+          executed.some((result) => result.id === step.id && !result.error_code)
+        );
       const allPassed =
-        !timedOut && hasExecutedChecks && executed.every((x) => x.pass === true);
+        !timedOut && !fullSuiteUnavailable && hasExecutedChecks && executed.every((x) => x.pass === true);
 
       return {
         ok: allPassed,
-        ...(hasExecutedChecks ? {} : { code: "VERIFICATION_UNAVAILABLE" }),
+        ...(fullSuiteUnavailable ? { code: "REQUIRED_FULL_SUITE_UNAVAILABLE" }
+          : hasExecutedChecks ? {} : { code: "VERIFICATION_UNAVAILABLE" }),
         results,
         plan,
         timed_out: timedOut,
@@ -502,11 +553,6 @@ export function createVerificationProvider(providerOptions = {}) {
         if (!selected) {
           selected = steps.find((s) => s.kind === "test" || s.id === "test");
         }
-        if (!selected) {
-          selected = steps.find(
-            (s) => s.status !== "UNAVAILABLE" && s.command,
-          );
-        }
         step = selected || {
           id: "test",
           command: "npm",
@@ -555,6 +601,7 @@ export function createVerificationProvider(providerOptions = {}) {
 
       let redResult;
       let greenResult;
+      let setupError = null;
 
       if (ctx.runner) {
         redResult = ctx.runner(
@@ -570,51 +617,14 @@ export function createVerificationProvider(providerOptions = {}) {
           "green",
         );
       } else {
-        // Red run (at base_commit or base_worktree)
-        if (ctx.base_worktree) {
-          redResult = runner(step, ctx.base_worktree);
-        } else if (baseCommit) {
-          let tempDir = null;
-          try {
-            tempDir = fs.mkdtempSync(
-              path.join(os.tmpdir(), "nexus-tdd-base-"),
-            );
-            const addRes = spawnSync(
-              "git",
-              ["worktree", "add", "--detach", tempDir, baseCommit],
-              { cwd: worktree, encoding: "utf8" },
-            );
-            if (addRes.status === 0) {
-              redResult = runner(step, tempDir);
-            } else {
-              redResult = runner(step, worktree);
-            }
-          } catch {
-            redResult = runner(step, worktree);
-          } finally {
-            if (tempDir) {
-              try {
-                spawnSync("git", ["worktree", "remove", "--force", tempDir], {
-                  cwd: worktree,
-                  encoding: "utf8",
-                });
-              } catch {}
-              try {
-                if (fs.existsSync(tempDir)) {
-                  fs.rmSync(tempDir, { recursive: true, force: true });
-                }
-              } catch {}
-            }
+        const candidate = ctx.implementer_worktree || worktree;
+        try {
+          redResult = redExecution(ctx.base_worktree, candidate, baseCommit, implementerCommit, step, runner);
+          if (redResult?.timed_out !== true) {
+            greenResult = runner(step, candidate);
           }
-        } else {
-          redResult = runner(step, worktree);
-        }
-
-        // Green run (at implementer_commit or implementer_worktree or current worktree)
-        if (ctx.implementer_worktree) {
-          greenResult = runner(step, ctx.implementer_worktree);
-        } else {
-          greenResult = runner(step, worktree);
+        } catch (error) {
+          setupError = error.message;
         }
       }
 
@@ -623,6 +633,10 @@ export function createVerificationProvider(providerOptions = {}) {
 
       const redOut = runnerOutput(redResult);
       const greenOut = runnerOutput(greenResult);
+      const redAssertion = (ctx.runner && redResult?.assertion_failed === true) || assertionFailed(redOut);
+      const unavailable = setupError || (redResult?.timed_out !== true && redExit !== 0
+        && (!redAssertion || spawnWasKilledOrMissing(redResult))
+        ? "the baseline command did not record a test assertion failure" : null);
 
       const redDigest = sha256Digest(redOut);
       const greenDigest = sha256Digest(greenOut);
@@ -633,9 +647,11 @@ export function createVerificationProvider(providerOptions = {}) {
         schema_version: "1.0",
         test_id: step.id || "test",
         command: commandArgv,
+        ...(unavailable ? { code: "TDD_UNAVAILABLE", error: unavailable } : {}),
         red: {
           commit: baseCommit || null,
           exit_code: redExit,
+          assertion_failed: redExit !== 0 && redAssertion && !setupError,
           output_digest: redDigest,
           ...runnerEvidence(redResult),
         },
@@ -647,6 +663,7 @@ export function createVerificationProvider(providerOptions = {}) {
         },
         ok:
           redExit !== 0 &&
+          redAssertion && !setupError &&
           greenExit === 0 &&
           redResult?.timed_out !== true &&
           greenResult?.timed_out !== true &&

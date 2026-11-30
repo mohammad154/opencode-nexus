@@ -234,3 +234,32 @@ test("impact provider refuses an outPath outside the worktree or through a symli
   fs.rmSync(root, { recursive: true, force: true });
   fs.rmSync(outside, { recursive: true, force: true });
 });
+test("a truncated source index retains changed targets and reports incomplete coverage", (t) => {
+  const root = tempRepo();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const early = path.join(root, "a");
+  fs.mkdirSync(early);
+  for (let i = 0; i < 5000; i += 1) fs.writeFileSync(path.join(early, i + ".js"), "");
+  fs.writeFileSync(path.join(root, "src", "a.js"), "export function a() { return 7; }\n");
+  const report = analyzeImpact(root, { base: "HEAD", persistCache: false });
+  assert.equal(report.index_stats.truncated, true);
+  assert.equal(report.analysis_complete, false);
+  assert.equal(report.trusted, false);
+  assert.ok(report.confidence < 1);
+  assert.ok(report.changed_symbols.some((symbol) => symbol.name === "a"));
+});
+
+test("unreadable source directories make impact coverage incomplete", (t) => {
+  const root = tempRepo();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const hidden = path.join(root, "unreadable");
+  fs.mkdirSync(hidden);
+  const read = fs.readdirSync;
+  t.mock.method(fs, "readdirSync", (folder, ...args) => {
+    if (folder === hidden) throw new Error("fixture: directory unreadable");
+    return read(folder, ...args);
+  });
+  const report = analyzeImpact(root, { base: "HEAD", persistCache: false });
+  assert.equal(report.analysis_complete, false);
+  assert.deepEqual(report.index_stats.unreadable_directories, ["unreadable"]);
+});

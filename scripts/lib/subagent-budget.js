@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { protectedRunDir } from "./protected-state.js";
+import { withFileLock } from "./lock.js";
 
 export const DEFAULT_ROLE_BUDGETS_MS = Object.freeze({
   "plan-advisor": 5 * 60 * 1000,
@@ -133,32 +134,33 @@ export function recordSubagentTimeout(worktree, event = {}) {
   const callID = event.callID || event.call_id || null;
   if (!runId) throw new Error("subagent timeout requires run_id");
   if (!callID) throw new Error("subagent timeout requires call_id");
-  if (!timeoutFile(worktree, runId)) throw new Error(`subagent timeout run_id is not a valid run id: ${runId}`);
+  const file = timeoutFile(worktree, runId);
+  if (!file) throw new Error(`subagent timeout run_id is not a valid run id: ${runId}`);
   const unit = String(event.unit || event.unit_id || "unit-1");
-  const current = readTimeoutDocument(worktree, runId) || { run_id: runId, records: {} };
-  const records = current.records && typeof current.records === "object" ? current.records : {};
-  const key = `${unit}:${role}:${callID}`;
-  if (records[key]?.status === "TIMED_OUT") {
-    return { record: records[key], duplicate: true };
-  }
-  const attempts =
-    Object.values(records).filter((record) => record?.role === role && record?.unit === unit).length +
-    1;
-  const record = {
-    status: "TIMED_OUT",
-    role,
-    run_id: runId,
-    unit,
-    attempts,
-    exhausted: role === "implementer" ? attempts >= 2 : attempts >= 2 && role === "reviewer",
-    budget_ms: Number(event.budgetMs ?? event.budget_ms) || null,
-    elapsed_ms: Number(event.elapsedMs ?? event.elapsed_ms ?? event.budgetMs) || null,
-    at: new Date().toISOString(),
-    call_id: callID,
-  };
-  records[key] = record;
-  writeJsonAtomic(timeoutFile(worktree, runId), { run_id: runId, records });
-  return { record };
+  return withFileLock(file, () => {
+    const current = readTimeoutDocument(worktree, runId);
+    const records = current?.records && typeof current.records === "object" ? current.records : {};
+    const key = [unit, role, event.parentSessionID, callID].join(":");
+    const previous = records[key] || records[`${unit}:${role}:${callID}`];
+    if (previous?.status === "TIMED_OUT") return { record: previous, duplicate: true };
+    const attempts = Object.values(records).filter((item) => item?.role === role && item.unit === unit).length + 1;
+    const record = {
+      status: "TIMED_OUT",
+      role,
+      run_id: runId,
+      unit,
+      attempts,
+      exhausted: role !== "plan-advisor" && attempts >= 2,
+      budget_ms: Number(event.budgetMs ?? event.budget_ms) || null,
+      elapsed_ms: Number(event.elapsedMs ?? event.elapsed_ms ?? event.budgetMs) || null,
+      at: new Date().toISOString(),
+      call_id: callID,
+      dispatch_revision: event.dispatch_revision ?? null,
+    };
+    records[key] = record;
+    writeJsonAtomic(file, { run_id: runId, records });
+    return { record };
+  });
 }
 
 function verificationPassed(state = {}) {
@@ -230,6 +232,7 @@ export function degradeSubagentTimeout(role, record, state = {}) {
  */
 function timeoutPayload(record, now) {
   return {
+    ...record.binding,
     role: record.role,
     callID: record.callID,
     budgetMs: record.budgetMs,
@@ -245,44 +248,36 @@ export function createSubagentWatchdog({
   budgets = DEFAULT_ROLE_BUDGETS_MS,
   schedule = (fn, ms) => setTimeout(fn, ms),
   cancel = (id) => clearTimeout(id),
-  now = () => Date.now(),
+  now = () => performance.now(),
   onTimeout = () => {},
   abortChild = async () => ({ aborted: false }),
 } = {}) {
   const inflight = new Map();
-  const pendingByParent = new Map();
-  function forget(callID, parentSessionID) {
-    inflight.delete(callID);
-    const queue = pendingByParent.get(parentSessionID);
-    if (!queue) return;
-    const next = queue.filter((id) => id !== callID);
-    if (next.length === 0) pendingByParent.delete(parentSessionID);
-    else pendingByParent.set(parentSessionID, next);
+  const keyFor = (sessionID, callID) => JSON.stringify([sessionID, callID]);
+  function settle(key, record) {
+    cancel(record.timer);
+    inflight.delete(key);
   }
-  function recordTimeout(record) {
-    if (record.recorded) return;
-    record.recorded = true;
-    try {
-      onTimeout(timeoutPayload(record, now));
-    } catch {
-      // A timeout must not crash the host. The call is still settled.
-    }
+  function abortMappedChild(record) {
+    if (!record.child || record.aborting) return;
+    record.aborting = true;
+    void Promise.resolve().then(() => {
+      if (inflight.get(keyFor(record.parentSessionID, record.callID)) !== record) return;
+      const shared = [...inflight.values()].some((other) =>
+        other !== record && other.child === record.child && !other.timedOut
+      );
+      if (!shared) return abortChild(record.child);
+    }).catch(() => {});
   }
   return {
-    noteChildSession(parentSessionID, childSessionID) {
+    noteChildSession(parentSessionID, childSessionID, callID) {
       if (!parentSessionID || !childSessionID || parentSessionID === childSessionID) return;
-      const queue = pendingByParent.get(parentSessionID) || [];
-      const callID = queue.find((id) => {
-        const record = inflight.get(id);
-        return record && !record.child;
-      });
-      if (!callID) return;
-      inflight.get(callID).child = childSessionID;
+      const record = inflight.get(keyFor(parentSessionID, callID));
+      if (!record || record.child) return;
+      record.child = childSessionID;
+      if (record.timedOut) abortMappedChild(record);
     },
-    childSession(callID) {
-      return inflight.get(callID)?.child || null;
-    },
-    before(input = {}, output = {}) {
+    before(input = {}, output = {}, binding = {}) {
       const tool = input.tool || input.name;
       if (tool !== "task") return null;
       const args = output.args || input.args || {};
@@ -291,6 +286,8 @@ export function createSubagentWatchdog({
       const callID = input.callID || input.callId || null;
       if (!role || !budgetMs || !callID) return null;
       const parentSessionID = input.sessionID || input.sessionId || null;
+      const key = keyFor(parentSessionID, callID);
+      if (inflight.has(key)) return null;
       const startedAt = now();
       const record = {
         role,
@@ -299,51 +296,36 @@ export function createSubagentWatchdog({
         parentSessionID,
         args,
         startedAt,
-        child: args.sessionID || args.session_id || null,
+        child: null,
+        binding,
         timer: null,
         timedOut: false,
-        recorded: false,
-        recordOnReturn: false,
       };
       record.timer = schedule(() => {
-        const current = inflight.get(callID);
-        if (!current || current.timedOut || current.recorded) return;
-        current.timedOut = true;
-        const child = current.child;
-        if (!child || child === current.parentSessionID) {
-          current.recordOnReturn = true;
-          return;
-        }
-        void (async () => {
-          let aborted = false;
-          try {
-            const result = await abortChild(child);
-            aborted = result?.aborted === true;
-          } catch {
-            aborted = false;
-          }
-          if (aborted) recordTimeout(current);
-          else if (inflight.has(callID)) current.recordOnReturn = true;
-          else if (!current.recorded) recordTimeout(current);
-        })();
+        if (inflight.get(key) !== record || record.timedOut) return;
+        record.timedOut = true;
+        try { onTimeout(timeoutPayload(record, now)); } catch {}
+        abortMappedChild(record);
       }, budgetMs);
-      inflight.set(callID, record);
-      if (parentSessionID) {
-        const queue = pendingByParent.get(parentSessionID) || [];
-        queue.push(callID);
-        pendingByParent.set(parentSessionID, queue);
-      }
+      record.timer?.unref?.();
+      inflight.set(key, record);
       return { callID, role, budgetMs };
     },
-    after(input = {}) {
-      const callID = input.callID || input.callId;
-      if (!callID || !inflight.has(callID)) return false;
-      const record = inflight.get(callID);
-      cancel(record.timer);
-      const timedOut = record.timedOut === true;
-      if (timedOut && record.recordOnReturn && !record.recorded) recordTimeout(record);
-      forget(callID, record.parentSessionID);
-      return !timedOut;
+    after(input = {}, { background = false } = {}) {
+      const key = keyFor(input.sessionID || input.sessionId || null, input.callID || input.callId);
+      const record = inflight.get(key);
+      if (!record) return false;
+      if (!background) settle(key, record);
+      return !record.timedOut;
+    },
+    childIdle(sessionID) {
+      if (!sessionID) return;
+      for (const [key, record] of inflight) {
+        if (record.child === sessionID) settle(key, record);
+      }
+    },
+    dispose() {
+      for (const [key, record] of inflight) settle(key, record);
     },
   };
 }

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assessUnknownAgentEdit } from "../scripts/lib/orchestrator-edit.js";
+import { assessToolEdit, assessUnknownAgentEdit } from "../scripts/lib/orchestrator-edit.js";
 import { readInstalledModels } from "../scripts/lib/installed-models.js";
 import { runTests } from "../scripts/nexus-test-runner.js";
 import { protectedRunDir, protectedStateRoot } from "../scripts/lib/protected-state.js";
@@ -20,6 +20,26 @@ process.env.NEXUS_STATE_DIR ||= fs.mkdtempSync(path.join(os.tmpdir(), "nexus-r3-
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
+
+test("patch moves apply edit policy to both source and destination", (t) => {
+  const worktree = tempDir("nexus-patch-move-");
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  for (const [agent, destination] of [
+    ["orchestrator", ".opencode/runs/example/state.json"],
+    ["orchestrator", ".opencode/active-run"],
+    ["orchestrator", "src/app.js"],
+    ["implementer", ".opencode/runs/example/state.json"],
+  ]) {
+    const result = assessToolEdit({
+      agent, worktree, input: { tool: "apply_patch" },
+      args: { patchText: [
+        "*** Begin Patch", "*** Update File: .opencode/handoffs/note.md",
+        `*** Move to: ${destination}`, "*** End Patch",
+      ].join("\n") },
+    });
+    assert.equal(result.action, "deny", `${agent} moving to ${destination}`);
+  }
+});
 
 test("an unknown named agent cannot edit during an active run", () => {
   for (const tool of ["write", "edit", "apply_patch", "multiedit", "StrReplace"]) {
@@ -40,7 +60,7 @@ test("the Nexus agents and idle sessions are not affected by the unknown-agent g
 
 test("the plugin wires the unknown-agent guard before the Nexus edit rules", () => {
   const source = fs.readFileSync(path.join(repoRoot, ".opencode", "plugins", "nexus.js"), "utf8");
-  assert.match(source, /assessUnknownAgentEdit\(\{ agent, tool: editToolName\(input\), runState \}\)/);
+  assert.match(source, /assessUnknownAgentEdit\(\{ agent, tool, runState \}\)/);
   assert.match(source, /if \(assessUnknownAgentEdit\(\{ agent, tool: kind, runState \}\)\) \{\s*output\.status = "deny";/);
 });
 

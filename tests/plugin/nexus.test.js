@@ -5,6 +5,8 @@ import os from "os";
 import path from "path";
 import { NexusPlugin } from "../../.opencode/plugins/nexus.js";
 import { buildRunGateReminder } from "../../scripts/lib/run-gate.js";
+import { createEmptyRunState, latestActiveRunState, writeRunState } from "../../scripts/lib/migrate-artifacts.js";
+import { readSubagentTimeouts } from "../../scripts/lib/subagent-budget.js";
 
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -39,6 +41,12 @@ test("plugin injects V5 compact router and keeps automatic skill routing", async
   const config = {};
   await plugin.config(config);
   assert.ok(config.skills.paths.some((entry) => path.basename(entry) === "skills"));
+  const shorthand = { permission: { external_directory: "ask" } };
+  await plugin.config(shorthand);
+  assert.equal(shorthand.permission.external_directory["*"], "ask");
+  const global = { permission: "deny" };
+  await plugin.config(global);
+  assert.equal(global.permission["*"], "deny");
 
   const output = {
     messages: [
@@ -396,6 +404,7 @@ test("switching away from orchestrator removes only Nexus-owned sections", async
     info: { role: "user", agent: "Build", sessionID: "switch-session" },
     parts: [
       { type: "text", text: "I wrote NEXUS_ROUTER_V5 as ordinary text." },
+      { type: "text", text: "NEXUS_ROUTER_V5\nPlease explain this marker." },
     ],
   });
   await plugin["experimental.chat.messages.transform"]({}, output);
@@ -406,6 +415,7 @@ test("switching away from orchestrator removes only Nexus-owned sections", async
     afterBuild.some((part) => part.text === "I wrote NEXUS_ROUTER_V5 as ordinary text."),
     true,
   );
+  assert.ok(afterBuild.some((part) => part.text === "NEXUS_ROUTER_V5\nPlease explain this marker."));
 
   output.messages.push({
     info: { role: "user", agent: "orchestrator", sessionID: "switch-session" },
@@ -414,6 +424,31 @@ test("switching away from orchestrator removes only Nexus-owned sections", async
   await plugin["experimental.chat.messages.transform"]({}, output);
   const resumed = output.messages.at(-1).parts.map((part) => part.text || "").join("\n");
   assert.match(resumed, /NEXUS_ROUTER_V5/);
+});
+
+test("read tools skip run-state lookup and fallback reads each run once", async (t) => {
+  const worktree = tempDir("nexus-archived-runs-");
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  const plugin = await NexusPlugin({ worktree });
+  writeRunState(worktree, createEmptyRunState("old", { state: "COMPLETED" }));
+  writeRunState(worktree, createEmptyRunState("current"));
+  fs.unlinkSync(path.join(worktree, ".opencode", "active-run"));
+
+  const stateReads = [];
+  const read = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (typeof file === "string" && file.endsWith(path.sep + "state.json")) {
+      stateReads.push(path.basename(path.dirname(file)));
+    }
+    return read(file, ...args);
+  });
+  await plugin["tool.execute.before"](
+    { tool: "read", sessionID: "ordinary-session", agent: "build" },
+    { args: { filePath: "app.js" } },
+  );
+  assert.deepEqual(stateReads, []);
+  assert.equal(latestActiveRunState(worktree)?.run_id, "current");
+  assert.deepEqual(stateReads.sort(), ["current", "old"]);
 });
 
 test("implementer blocks destructive git cleanup of user work", () => {
@@ -486,4 +521,81 @@ test("plan-advisor Bash permissions fail closed to read-only inspection", () => 
     const block = content.match(/\n  bash:\n((?:    .*\n)+)/)?.[1] || "";
     assert.match(block, /^    "\*": deny/m, `${file} Bash must fail closed`);
   }
+});
+test("OpenCode permission requests receive a one-time reply only for a current direct edit", async (t) => {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-direct-permission-"));
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  const replies = [];
+  const plugin = await NexusPlugin({ worktree, client: {
+    postSessionIdPermissionsPermissionId: async (reply) => replies.push(reply),
+  } });
+  let state = writeRunState(worktree, createEmptyRunState("direct", {
+    state: "IMPLEMENTING", fast_path: { mode: "direct", enabled: true },
+    allowed_files: ["src/app.js"],
+  }));
+  const edit = (callID, filePath) => plugin["tool.execute.before"](
+    { tool: "edit", agent: "orchestrator", sessionID: "session", callID },
+    { args: { filePath } },
+  );
+  const ask = (callID, file, sessionID = "session") => plugin.event({ event: {
+    type: "permission.asked",
+    properties: { permission: "edit", id: "request", sessionID, tool: { callID }, patterns: [file] },
+  } });
+
+  await edit("authorized", "src/app.js");
+  await ask("different-call", "src/app.js");
+  await ask("authorized", "src/app.js", "other-session");
+  await ask("authorized", "src/other.js");
+  assert.deepEqual(replies, []);
+  await ask("authorized", "src/app.js");
+  await ask("authorized", "src/app.js");
+  assert.deepEqual(replies, [{
+    path: { id: "session", permissionID: "request" },
+    query: { directory: worktree },
+    body: { response: "once" },
+  }]);
+
+  await edit("out-of-scope", "src/other.js");
+  await ask("out-of-scope", "src/other.js");
+  await edit("stale", "src/app.js");
+  state = writeRunState(worktree, { ...state, state: "VERIFYING" });
+  await ask("stale", "src/app.js");
+  await edit("wrong-phase", "src/app.js");
+  await ask("wrong-phase", "src/app.js");
+  assert.equal(replies.length, 1);
+});
+
+test("a Task timeout follows its dispatch across changes to the worktree's active run", async (t) => {
+  const worktree = tempDir("nexus-task-dispatch-");
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  const callbacks = [];
+  t.mock.method(globalThis, "setTimeout", (callback) => { callbacks.push(callback); return 1; });
+  const aborted = [];
+  const plugin = await NexusPlugin({ worktree, client: { session: {
+    abort: async ({ path }) => aborted.push(path.id),
+  } } });
+  const first = writeRunState(worktree, createEmptyRunState("first", {
+    state: "IMPLEMENTING", current_unit: "unit-2",
+  }));
+  await plugin["tool.execute.before"](
+    { tool: "task", sessionID: "parent", callID: "task-call", agent: "orchestrator" },
+    { args: { subagent_type: "implementer", task_id: "child" } },
+  );
+  await plugin.event({ event: {
+    type: "message.part.updated",
+    properties: { part: {
+      type: "tool", tool: "task", sessionID: "parent", callID: "task-call",
+      state: { status: "running", metadata: { sessionId: "child" } },
+    } },
+  } });
+  writeRunState(worktree, createEmptyRunState("second"));
+  assert.equal(callbacks.length, 1);
+  callbacks[0]();
+  const record = readSubagentTimeouts(worktree, "first", "unit-2").implementer;
+  assert.equal(record?.call_id, "task-call");
+  assert.equal(record?.dispatch_revision, first._revision);
+  assert.deepEqual(readSubagentTimeouts(worktree, "second"), {});
+  await Promise.resolve();
+  assert.deepEqual(aborted, ["child"]);
+  await plugin.dispose();
 });

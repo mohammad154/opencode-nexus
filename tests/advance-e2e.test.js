@@ -19,6 +19,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isTelemetrySink } from "../scripts/lib/control-plane.js";
+import { readRunState, writeRunState } from "../scripts/lib/migrate-artifacts.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const nexus = path.join(repoRoot, "bin", "nexus.js");
@@ -141,7 +142,7 @@ function project() {
 }
 
 /** What the implementer would produce: a commit plus its handoff. */
-function implement(root, base) {
+function implement(root, base, unit = "unit-1") {
   fs.writeFileSync(
     path.join(root, "src", "sum.js"),
     [
@@ -165,7 +166,7 @@ function implement(root, base) {
       {
         schema_version: "1.1",
         run_id: "e2e",
-        unit_or_task: "unit-1",
+        unit_or_task: unit,
         agent: "implementer",
         base_commit: base,
         created_at: new Date().toISOString(),
@@ -230,6 +231,40 @@ function review(root, base, commit) {
     ),
   );
 }
+
+test("advance writes only the explicitly selected run when another run is active", () => {
+  const { root } = project();
+  const init = sh(root, process.execPath, [nexus, "run", "init", "--run-id", "other"]);
+  assert.equal(init.status, 0, init.stderr);
+  const other = runState(root, "other");
+
+  const result = advance(root, ["--run-id", "e2e", "--max-steps", "1"]);
+  assert.equal(result.report.run_id, "e2e");
+  assert.equal(runState(root).state, "BRAINSTORMING");
+  assert.deepEqual(runState(root, "other"), other);
+});
+
+test("the second unit can submit a handoff using the prepared brief", () => {
+  const { root, base } = project();
+  git(root, "commit", "--allow-empty", "-m", "previous unit");
+  const authorizedHead = git(root, "rev-parse", "HEAD");
+  writeRunState(root, {
+    ...readRunState(root, "e2e"), state: "IMPLEMENTING", branch: "feat/clamp",
+    run_base_commit: base, head_commit: authorizedHead, current_unit: "unit-2",
+    allowed_files: ["src/sum.js", "tests/sum.test.js"],
+    execution_units: [
+      { id: "unit-1" }, { id: "unit-2", allowed_files: ["src/sum.js", "tests/sum.test.js"] },
+    ],
+  });
+  const brief = advance(root).report.stopped.dispatch;
+  assert.equal(brief.base_commit, authorizedHead);
+  assert.equal(brief.unit_or_task, "unit-2");
+  implement(root, brief.base_commit, brief.unit_or_task);
+  const consumed = advance(root, ["--max-steps", "1"]);
+  assert.equal(consumed.report.steps[0]?.step, "consume_implementer_handoff", consumed.raw);
+  assert.equal(consumed.report.steps[0].ok, true, consumed.raw);
+  assert.equal(runState(root).state, "VERIFYING");
+});
 
 test("advance drives a single-unit run to COMPLETED with two agent boundaries", () => {
   const { root, base } = project();

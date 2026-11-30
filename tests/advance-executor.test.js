@@ -472,3 +472,9 @@ test("advance reports a missing run instead of creating one", () => {
     false,
   );
 });
+test("advance reports elapsed time even if the wall clock moves backwards", (t) => {
+  let wallClock = Date.now();
+  t.mock.method(Date, "now", () => wallClock--);
+  const report = runAdvance({ worktree: process.cwd(), dryRun: true, runId: "monotonic-test" });
+  assert.ok(report.elapsed_ms >= 0);
+});

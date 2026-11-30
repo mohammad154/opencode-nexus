@@ -377,7 +377,10 @@ export function ensurePrivateBaseline(worktree, options = {}) {
   const env = options.env || process.env;
   const maxFileBytes = Number(options.maxFileBytes) > 0 ? Number(options.maxFileBytes) : DEFAULT_MAX_FILE_BYTES;
   const version = run(gitBin, ["--version"], root, env);
-  if (gitMissing(version)) return writeContentHashBaseline(root, { runId });
+  if (gitMissing(version)) {
+    if (options.allowContentHash !== false) return writeContentHashBaseline(root, { runId });
+    return { ok: false, code: "GIT_REQUIRED", message: "Nexus run init requires Git on PATH to seal and verify edits." };
+  }
 
   const inside = run(gitBin, ["rev-parse", "--is-inside-work-tree"], root, env);
   const gitDir = path.join(root, ".git");
@@ -770,7 +773,7 @@ export function sealDirectSelfEdit(worktree, options = {}) {
     );
   }
   const changed = changedPathsFromEntries(parseStatusZ(status.stdout));
-  if (changed.length === 0) return { ok: true, commit: headCommit, committed: false, files: [] };
+  if (changed.length === 0) return { ok: true, base_commit: headCommit, commit: headCommit, committed: false, files: [] };
   const outOfScope = outOfScopePaths(changed, allowed);
   if (outOfScope.length > 0) {
     return sealFailure(
@@ -801,7 +804,7 @@ export function sealDirectSelfEdit(worktree, options = {}) {
     return sealFailure("SEAL_STAGE_FAILED", "direct seal cannot read the staged changes");
   }
   if (!String(pending.stdout || "").trim()) {
-    return { ok: true, commit: headCommit, committed: false, files: [] };
+    return { ok: true, base_commit: headCommit, commit: headCommit, committed: false, files: [] };
   }
   const committed = withEmptyHooks((hooksPath) =>
     run(
@@ -821,5 +824,5 @@ export function sealDirectSelfEdit(worktree, options = {}) {
   const commit = after.status === 0 ? String(after.stdout || "").trim() : "";
   if (!commit) return sealFailure("SEAL_NO_HEAD", "direct seal failed: HEAD is unavailable after commit");
   writeMarker(root, runId, { ...marker, seal_commits: [...sealed, commit] });
-  return { ok: true, commit, committed: true, files: changed };
+  return { ok: true, base_commit: headCommit, commit, committed: true, files: changed };
 }

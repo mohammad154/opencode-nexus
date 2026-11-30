@@ -12,8 +12,11 @@ import {
   assessOrchestratorEdit,
   assessToolEdit,
   assessUnknownAgentEdit,
+  collectEditTargets,
   editToolName,
+  isGuardedTool,
 } from "../../scripts/lib/orchestrator-edit.js";
+import { normalizeAllowedFiles, outOfScopePaths } from "../../scripts/lib/direct-scope.js";
 import {
   commandForOrchestratorAsk,
   presentedBashPrompts,
@@ -50,13 +53,7 @@ function readInstalledModels() {
 
 const BOOTSTRAP_MARKER = "NEXUS_ROUTER_V5";
 const GATE_MARKER = "NEXUS_DELEGATION_GATE";
-const PRIOR_BOOTSTRAP_MARKERS = [
-  "NEXUS_BOOTSTRAP_V1",
-  "NEXUS_BOOTSTRAP_V2",
-  "NEXUS_BOOTSTRAP_V3",
-  "NEXUS_ROUTER_V3",
-  BOOTSTRAP_MARKER,
-];
+const nexusParts = new WeakMap();
 const KNOWLEDGE_RELEVANT_STATES = new Set([
   "BRAINSTORMING",
   "WAITING_FOR_USER",
@@ -285,33 +282,10 @@ function resolveCompactionAgent(input, sessionAgents) {
   return direct !== null ? direct : (remembered ?? null);
 }
 
-function partHasMarker(part, marker) {
-  return (
-    part?.type === "text" &&
-    typeof part.text === "string" &&
-    part.text.includes(marker)
-  );
-}
-
-function isNexusOwnedPart(part) {
-  if (part?.type !== "text" || typeof part.text !== "string") return false;
-  const text = part.text.trimStart();
-  const wrapped = (
-    text.startsWith("<EXTREMELY_IMPORTANT>") &&
-    [GATE_MARKER, ...PRIOR_BOOTSTRAP_MARKERS].some((marker) =>
-      text.includes(marker),
-    )
-  );
-  const explicitMarker = [GATE_MARKER, ...PRIOR_BOOTSTRAP_MARKERS].some(
-    (marker) => text === marker || text.startsWith(`${marker}\n`),
-  );
-  return wrapped || explicitMarker;
-}
-
 function sanitizeNexusParts(messages) {
   for (const message of messages || []) {
     if (!Array.isArray(message?.parts)) continue;
-    message.parts = message.parts.filter((part) => !isNexusOwnedPart(part));
+    message.parts = message.parts.filter((part) => !nexusParts.has(part));
   }
 }
 
@@ -321,42 +295,28 @@ function injectTextPart(
   { marker, replace = false, position = "start" } = {},
 ) {
   if (!message.parts) message.parts = [];
-  if (replace) {
-    const idx = message.parts.findIndex(
-      (p) => isNexusOwnedPart(p) && partHasMarker(p, marker),
-    );
-    if (idx >= 0) {
-      message.parts[idx] = { ...message.parts[idx], type: "text", text };
-      return;
-    }
+  const existing = message.parts.find((part) => nexusParts.get(part) === marker);
+  if (existing) {
+    if (replace) existing.text = text;
+    return;
   }
-  const already = message.parts.some(
-    (p) => isNexusOwnedPart(p) && partHasMarker(p, marker),
-  );
-  if (already) return;
   const part = { type: "text", text };
+  nexusParts.set(part, marker);
   if (position === "end") message.parts.push(part);
   else message.parts.unshift(part);
 }
 
-export const NexusPlugin = async ({ worktree, client } = {}) => {
+export const NexusPlugin = async ({ worktree, directory = worktree, client } = {}) => {
   const homeDir = os.homedir();
   const sessionAgents = new Map();
+  const directEdits = new Map();
+  const editKey = (sessionID, callID) => JSON.stringify([sessionID, callID]);
+  const replyPermission = client?.postSessionIdPermissionsPermissionId;
   const watchdog = createSubagentWatchdog({
     budgets: loadRoleBudgets(readInstalledModels()),
     abortChild: (sessionID) => abortSubagentSession(client, sessionID),
     onTimeout(event) {
-      try {
-        const runState = worktree ? latestActiveRunState(worktree) : null;
-        if (!worktree || !runState?.run_id || !event.callID) return;
-        recordSubagentTimeout(worktree, {
-          ...event,
-          run_id: runState.run_id,
-          unit: runState.current_unit || "unit-1",
-        });
-      } catch {
-        // The watchdog also swallows callback errors. A timeout must not crash the host.
-      }
+      recordSubagentTimeout(worktree, event);
     },
   });
   const configDir =
@@ -364,6 +324,7 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
     path.join(homeDir, ".config", "opencode");
 
   return {
+    dispose: async () => watchdog.dispose(),
     config: async (config) => {
       config.skills = config.skills || {};
       config.skills.paths = config.skills.paths || [];
@@ -372,8 +333,10 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
       }
       config.nexus = config.nexus || {};
       config.nexus.configDir = configDir;
-      config.permission = config.permission || {};
-      const external = config.permission.external_directory || {};
+      config.permission = typeof config.permission === "string"
+        ? { "*": config.permission } : config.permission || {};
+      const currentExternal = config.permission.external_directory;
+      const external = typeof currentExternal === "string" ? { "*": currentExternal } : currentExternal || {};
       const packageGlob = "**/@mohammad154/opencode-nexus/**";
       if (!external[packageGlob]) external[packageGlob] = "allow";
       const schemaGlob = "**/@mohammad154/opencode-nexus/schemas/*";
@@ -386,21 +349,46 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
     "tool.execute.before": async (input, output) => {
       const sessionID = input?.sessionID || input?.sessionId || null;
       const agent = sessionAgents.get(sessionID) || input?.agent || null;
+      const tool = editToolName(input);
+      const args = output?.args || input?.args || {};
       if (sessionID && agent) sessionAgents.set(sessionID, agent);
-      watchdog.before(input, output);
-      if (!worktree) return;
+      if (!worktree || !isGuardedTool(tool)) return;
       const runState = latestActiveRunState(worktree);
       const decision =
-        assessUnknownAgentEdit({ agent, tool: editToolName(input), runState }) ||
+        assessUnknownAgentEdit({ agent, tool, runState }) ||
         assessToolEdit({
           agent,
           worktree,
+          directory,
           input,
-          args: output?.args || input?.args || {},
+          args,
           runState,
         });
       if (decision && decision.ok === false) {
         throw new Error(decision.reason || "Nexus blocked this edit");
+      }
+      if (tool === "task" && agent === "orchestrator" && runState?.run_id) {
+        watchdog.before(input, output, {
+          run_id: runState.run_id,
+          unit: runState.current_unit || "unit-1",
+          dispatch_revision: runState._revision,
+        });
+      }
+      if (
+        typeof replyPermission === "function" &&
+        decision?.reason === "direct-edit" && runState?.state === "IMPLEMENTING" &&
+        sessionID && input.callID && ["edit", "write", "apply_patch"].includes(tool)
+      ) {
+        const allowed = normalizeAllowedFiles(runState.allowed_files);
+        const files = collectEditTargets(args).map(({ filePath }) => path.resolve(directory, filePath));
+        const paths = files.map((file) => path.relative(worktree, file).split(path.sep).join("/"));
+        if (!outOfScopePaths(paths, allowed).length && files.every((file) =>
+          validateContainedPath(worktree, file, { rejectSymlinks: true }).ok
+        )) {
+          directEdits.set(editKey(sessionID, input.callID), {
+            runId: runState.run_id, revision: runState._revision, paths,
+          });
+        }
       }
       // OpenCode 1.19 does not call the permission.ask hook. The bash tool
       // prompts after this hook when the command text matches an ask rule.
@@ -426,11 +414,15 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
       }
     },
 
-    "tool.execute.after": async (input) => {
+    "tool.execute.after": async (input, output) => {
       const parent = input?.sessionID || input?.sessionId || null;
-      const child = input?.metadata?.sessionID || input?.metadata?.sessionId || null;
-      if (parent && child) watchdog.noteChildSession(parent, child);
-      watchdog.after(input);
+      directEdits.delete(editKey(parent, input?.callID));
+      if (input?.tool !== "task") return;
+      const meta = output?.metadata;
+      if (meta?.background === true) {
+        watchdog.noteChildSession(parent, meta.sessionID || meta.sessionId, input.callID);
+      }
+      watchdog.after(input, { background: meta?.background === true });
     },
 
     "permission.ask": async (input, output) => {
@@ -452,16 +444,58 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
         args: {},
         runState,
       });
-      if (decision.ok && isDirectFastPath(runState)) output.status = "allow";
-      else if (!decision.ok) output.status = "deny";
+      if (!decision.ok) output.status = "deny";
     },
 
     event: async (input) => {
       const properties = input?.event?.properties || input?.properties || {};
-      const info = properties.info || {};
-      const parent = info.parentID || properties.parentID || null;
-      const child = info.id || properties.sessionID || null;
-      if (parent && child) watchdog.noteChildSession(parent, child);
+      if (input?.event?.type === "permission.asked" && properties.permission === "edit") {
+        const { sessionID, id, tool, patterns } = properties;
+        const key = editKey(sessionID, tool?.callID);
+        const edit = directEdits.get(key);
+        if (
+          edit && id && Array.isArray(patterns) && patterns.length &&
+          patterns.every((file) => typeof file === "string" && edit.paths.includes(file.split(path.sep).join("/"))) &&
+          sessionAgents.get(sessionID) === "orchestrator"
+        ) {
+          directEdits.delete(key);
+          const run = latestActiveRunState(worktree);
+          if (run?.state === "IMPLEMENTING" && isDirectFastPath(run) &&
+              run.run_id === edit.runId && run._revision === edit.revision) {
+            try {
+              await replyPermission.call(client, {
+                path: { id: sessionID, permissionID: id },
+                query: { directory },
+                body: { response: "once" },
+              });
+            } catch {
+              // The host keeps its normal prompt if the request cannot be settled.
+            }
+          }
+        }
+        return;
+      }
+      const eventType = input?.event?.type;
+      if (eventType === "session.idle" || (eventType === "session.status" && properties.status?.type === "idle")) {
+        watchdog.childIdle(properties.sessionID);
+        return;
+      }
+      const part = properties.part;
+      if (eventType === "message.part.updated" && part?.type === "tool") {
+        const status = part.state?.status;
+        if (status === "error" || status === "completed") {
+          directEdits.delete(editKey(part.sessionID, part.callID));
+        }
+        if (part.tool !== "task") return;
+        for (const callID of new Set([part.callID, part.id])) {
+          const meta = part.state?.metadata;
+          if (status === "running" && meta) {
+            watchdog.noteChildSession(part.sessionID, meta.sessionID || meta.sessionId, callID);
+          } else if (status === "error") {
+            watchdog.after({ sessionID: part.sessionID, callID });
+          }
+        }
+      }
     },
 
     "experimental.chat.messages.transform": async (input, output) => {
@@ -492,10 +526,7 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
       const sessionHasBootstrap = output.messages.some(
         (message) =>
           Array.isArray(message?.parts) &&
-          message.parts.some(
-            (p) => isNexusOwnedPart(p) &&
-              PRIOR_BOOTSTRAP_MARKERS.some((m) => partHasMarker(p, m)),
-          ),
+          message.parts.some((part) => nexusParts.get(part) === BOOTSTRAP_MARKER),
       );
 
       if (bootstrap && !sessionHasBootstrap) {

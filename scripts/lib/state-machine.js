@@ -67,6 +67,7 @@ import {
 } from "./fast-path.js";
 import { readReviewerTimeouts, readSubagentTimeouts } from "./subagent-budget.js";
 import { assertReviewPackageBound } from "./review-package.js";
+import { normalizeAllowedFiles, outOfScopePaths } from "./direct-scope.js";
 
 export const STATES = [
   "CREATED",
@@ -1150,6 +1151,7 @@ function reusableStateImpact(state, identity, ctx = {}, head = null) {
   if (!prior || typeof prior !== "object") return null;
   if (!verifySealedArtifact(prior)) return null;
   if (prior.ok === false) return null;
+  if (prior.impact_analyzer_version && typeof prior.index_stats?.complete !== "boolean") return null;
   if (prior.impact_identity !== identity) return null;
   if (!head || prior.worktree_head !== head) return null;
   // Optimization may reduce computation, never required evidence: an UNKNOWN or
@@ -1731,6 +1733,9 @@ export function canTransition(state, to, ctx = {}) {
 
   if (to === "IMPLEMENTING" && from === "BRAINSTORMING" && isDirectFastPath(state)) {
     errors.push(...directImplementErrors(state, ctx));
+    if (ctx.worktree && !gitRevParse(ctx.worktree, "HEAD")) {
+      errors.push("direct IMPLEMENTING requires a Git baseline HEAD");
+    }
   } else if (to === "IMPLEMENTING") {
     if (state.fast_path?.advisor_parallel === true) {
       const parallelAdvisor = planAdvisorEvidence(ctx, state);
@@ -1870,10 +1875,22 @@ export function canTransition(state, to, ctx = {}) {
 
   if (to === "VERIFYING") {
     const raw = ctx.implementer_handoff || ctx.handoff;
-    const directSelfEdit = isDirectFastPath(state) && !raw;
-    if (!raw && !directSelfEdit) errors.push("VERIFYING requires implementer handoff");
-    else if (directSelfEdit && !ctx.direct_seal?.commit) {
-      errors.push("direct VERIFYING requires the CLI-measured direct_seal.commit");
+    if (isDirectFastPath(state)) {
+      const seal = ctx.direct_seal;
+      if (raw || !seal?.commit || !Array.isArray(seal.files)) {
+        errors.push("direct VERIFYING requires the CLI-measured direct seal and its file list");
+      } else {
+        const allowed = normalizeAllowedFiles(state.allowed_files);
+        const extras = outOfScopePaths(seal.files, allowed);
+        if (!allowed.length || extras.length) {
+          errors.push(`direct VERIFYING exceeded the approved scope (${extras.join(", ")})`);
+        }
+        if (state.head_commit && state.head_commit !== seal.base_commit) {
+          errors.push("direct VERIFYING seal base does not match the authorized HEAD");
+        }
+      }
+    } else if (!raw) {
+      errors.push("VERIFYING requires implementer handoff");
     } else if (raw) {
       const {
         ok,
@@ -2595,8 +2612,12 @@ export function transition(state, to, evidence = {}, providers = null) {
     if (ctx.drift?.plan_commit) next.plan_commit = ctx.drift.plan_commit;
     if (ctx.drift?.current_head) next.head_commit = ctx.drift.current_head;
     if (ctx.current_head) next.head_commit = ctx.current_head;
+    if (isDirectFastPath(state) && ctx.worktree) {
+      next.head_commit = gitRevParse(ctx.worktree, "HEAD");
+    }
     // Freeze run base once — whole-branch final review uses this forever.
     const preImplHead =
+      (isDirectFastPath(state) && next.head_commit) ||
       ctx.drift?.current_head ||
       ctx.current_head ||
       next.head_commit ||
@@ -2725,6 +2746,8 @@ export function transition(state, to, evidence = {}, providers = null) {
       if (data.commit) next.implementer_commit = data.commit;
     } else if (ctx.direct_seal?.commit) {
       next.implementer_commit = ctx.direct_seal.commit;
+      next.head_commit ||= ctx.direct_seal.base_commit;
+      next.run_base_commit ||= state.private_baseline?.commit || next.head_commit;
     }
     // Never carry evidence forward from a previous implementation attempt.
     // The new lifecycle only accepts artifacts written by `nexus verify` at

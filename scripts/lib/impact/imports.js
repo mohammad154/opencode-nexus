@@ -20,8 +20,9 @@ import {
   PATH_FILTER_VERSION,
 } from "../path-filter.js";
 
-function walkSourceFiles(root, { maxFiles = 5000, ignoredPatterns, policy } = {}) {
+function walkSourceFiles(root, { maxFiles = 5000, ignoredPatterns, policy, coverage } = {}) {
   const out = [];
+  let truncated = false;
   const patterns =
     ignoredPatterns || policy?.ignored_patterns || loadScopePolicy(root).ignored_patterns || DEFAULT_IGNORE_PATTERNS;
   const skip = new Set([
@@ -42,15 +43,16 @@ function walkSourceFiles(root, { maxFiles = 5000, ignoredPatterns, policy } = {}
   ]);
 
   function walk(dir) {
-    if (out.length >= maxFiles) return;
+    if (truncated) return;
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
+      coverage?.unreadable_directories.push(path.relative(root, dir) || ".");
       return;
     }
     for (const ent of entries) {
-      if (out.length >= maxFiles) return;
+      if (truncated) return;
       if (skip.has(ent.name)) continue;
       const full = path.join(dir, ent.name);
       const rel = path.relative(root, full).replace(/\\/g, "/");
@@ -63,11 +65,15 @@ function walkSourceFiles(root, { maxFiles = 5000, ignoredPatterns, policy } = {}
       if (ent.isDirectory()) walk(full);
       else if (ent.isFile()) {
         const lang = languageForPath(rel);
-        if (adapterSupports(lang) || lang !== "unknown") out.push(rel);
+        if (adapterSupports(lang) || lang !== "unknown") {
+          if (out.length === maxFiles) truncated = true;
+          else out.push(rel);
+        }
       }
     }
   }
   walk(root);
+  if (coverage) coverage.truncated = truncated;
   return out;
 }
 
@@ -108,7 +114,9 @@ export function buildImportIndex(worktree, options = {}) {
   const policy = options.policy || (options.ignoredPatterns ? null : loadScopePolicy(worktree));
   const ignoredPatterns =
     options.ignoredPatterns || options.policy?.ignored_patterns || policy?.ignored_patterns || DEFAULT_IGNORE_PATTERNS;
-  const rawFiles = options.files || walkSourceFiles(worktree, { ignoredPatterns, policy });
+  const coverage = { truncated: false, unreadable_directories: [], unreadable_files: [] };
+  const walked = options.files || walkSourceFiles(worktree, { ignoredPatterns, policy, coverage });
+  const rawFiles = [...(options.changedFiles || []), ...walked];
   const filtered = filterPathEntries(rawFiles, { ignoredPatterns, worktree });
   const files = [
     ...new Set(
@@ -148,6 +156,7 @@ export function buildImportIndex(worktree, options = {}) {
     try {
       content = fs.readFileSync(full, "utf8");
     } catch {
+      coverage.unreadable_files.push(rel);
       byFile[rel] = {
         file: rel,
         language: languageForPath(rel),
@@ -198,6 +207,9 @@ export function buildImportIndex(worktree, options = {}) {
       cacheHits,
       unsupported,
       files: files.length,
+      ...coverage,
+      complete: !coverage.truncated && !coverage.unreadable_directories.length &&
+        !coverage.unreadable_files.length,
       ignored: filtered.ignored.length,
       ignored_files: filtered.ignored,
       cache_invalidated: cache.cache_invalidated === true,

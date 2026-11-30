@@ -69,6 +69,7 @@ export function analyzeImpact(worktree, options = {}) {
   const changedPaths = (git.changed_files || []).map((f) => f.path);
   const index = buildImportIndex(worktree, {
     // Index changed files + a bounded walk for importers
+    changedFiles: changedPaths,
     persistCache: options.persistCache !== false,
     policy,
     ignoredPatterns: policy.ignored_patterns,
@@ -97,9 +98,10 @@ export function analyzeImpact(worktree, options = {}) {
     }
   }
 
-  const parseErrors = changedPaths.filter(
-    (p) => index.byFile?.[p]?.error || index.byFile?.[p]?.parseError,
+  const parseErrors = git.changed_files.filter(({ path, status }) =>
+    status !== "D" && (index.byFile?.[path]?.error || index.byFile?.[path]?.parseError)
   ).length;
+  const analysisComplete = index.stats.complete && parseErrors === 0;
 
   const confidence = computeConfidence({
     gitOk: true,
@@ -107,7 +109,7 @@ export function analyzeImpact(worktree, options = {}) {
     totalFiles: Math.max(1, changedPaths.length),
     hasDiff: hasDiff && !preImpact,
     preImpact,
-    cacheComplete: true,
+    cacheComplete: index.stats.complete,
     parseErrors,
   });
 
@@ -127,7 +129,7 @@ export function analyzeImpact(worktree, options = {}) {
     deleted_lines: git.deleted_lines,
   });
 
-  const quality = unsupportedFiles > 0 || parseErrors > 0 ? "CONSERVATIVE" : "PRECISE";
+  const quality = unsupportedFiles > 0 || !analysisComplete ? "CONSERVATIVE" : "PRECISE";
 
   const verification_mode = verificationModeForConfidence(confidence);
 
@@ -155,16 +157,19 @@ export function analyzeImpact(worktree, options = {}) {
     confidence,
     verification_mode,
     trusted:
-      !preImpact && confidence >= 0.75 && riskInfo.risk !== "UNKNOWN" && parseErrors === 0,
+      !preImpact && confidence >= 0.75 && riskInfo.risk !== "UNKNOWN" && analysisComplete,
     analysis_quality: quality,
     graph_quality: quality,
-    analysis_complete: parseErrors === 0,
+    analysis_complete: analysisComplete,
     pre_impact: preImpact,
     phase: git.phase || (preImpact ? "pre" : "post"),
     graph_freshness: { valid: true, current_head: git.head_commit },
     uncertainties: [
       ...(unsupportedFiles > 0 ? ["unsupported_language_coverage"] : []),
       ...(parseErrors > 0 ? ["parse_errors"] : []),
+      ...(index.stats.truncated ? ["source_index_truncated"] : []),
+      ...(index.stats.unreadable_directories.length || index.stats.unreadable_files.length
+        ? ["source_index_unreadable"] : []),
     ],
     dimensions: {
       symbols: changed_symbols.length,

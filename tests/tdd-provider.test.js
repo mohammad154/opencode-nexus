@@ -357,7 +357,7 @@ test("state machine transition defers TDD provider execution to nexus verify", (
   assert.equal(res.state.tdd_evidence, undefined);
 });
 
-test("verifyTdd runs in a real git repository with detached base worktree", () => {
+test("verifyTdd runs the candidate test and fixture on both Git revisions", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-tdd-git-"));
   try {
     const git = (...args) => spawnSync("git", args, { cwd: tmp, encoding: "utf8" });
@@ -365,33 +365,47 @@ test("verifyTdd runs in a real git repository with detached base worktree", () =
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.com");
 
-    // Commit 1: base with failing test (process.exit(1))
     fs.writeFileSync(
       path.join(tmp, "package.json"),
-      JSON.stringify({ name: "pkg", scripts: { test: "node test.js" } }),
+      JSON.stringify({ name: "pkg", scripts: { test: "node" } }),
     );
-    fs.writeFileSync(path.join(tmp, "test.js"), "process.exit(1);\n");
+    fs.writeFileSync(path.join(tmp, "app.cjs"), "module.exports = 1;\n");
     git("add", ".");
-    git("commit", "-m", "base commit with failing test");
+    git("commit", "-m", "baseline implementation");
     const baseCommit = git("rev-parse", "HEAD").stdout.trim();
 
-    // Commit 2: implementer commit with passing test (process.exit(0))
-    fs.writeFileSync(path.join(tmp, "test.js"), "process.exit(0);\n");
+    fs.mkdirSync(path.join(tmp, "tests", "fixtures"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "tests", "fixtures", "expected.json"), "1\n");
+    fs.writeFileSync(path.join(tmp, "tests", "app.test.cjs"), [
+      'const assert = require("node:assert/strict");',
+      'assert.equal(require("../app.cjs"), require("./fixtures/expected.json"));',
+    ].join("\n"));
     git("add", ".");
-    git("commit", "-m", "implementer commit with passing test");
+    git("commit", "-m", "test existing behavior");
+    const testOnlyCommit = git("rev-parse", "HEAD").stdout.trim();
+    const prov = createVerificationProvider();
+    const verify = (commit, base = baseCommit) => prov.verifyTdd({
+      worktree: tmp, base_commit: base, implementer_commit: commit,
+      related_tests: ["tests/app.test.cjs"], risk: "LOW",
+    });
+    const testOnly = verify(testOnlyCommit);
+    assert.equal(testOnly.ok, false);
+    assert.equal(testOnly.red.exit_code, 0);
+    assert.equal(verify(testOnlyCommit, "missing-base").code, "TDD_UNAVAILABLE");
+
+    fs.writeFileSync(path.join(tmp, "app.cjs"), "module.exports = 2;\n");
+    fs.writeFileSync(path.join(tmp, "tests", "fixtures", "expected.json"), "2\n");
+    git("add", ".");
+    git("commit", "-m", "change behavior with regression test");
     const implCommit = git("rev-parse", "HEAD").stdout.trim();
 
-    const prov = createVerificationProvider();
-    const tddReport = prov.verifyTdd({
-      worktree: tmp,
-      base_commit: baseCommit,
-      implementer_commit: implCommit,
-    });
+    const tddReport = verify(implCommit);
 
     assert.ok(tddReport);
     assert.strictEqual(tddReport.schema_version, "1.0");
     assert.strictEqual(tddReport.red.commit, baseCommit);
     assert.strictEqual(tddReport.red.exit_code, 1);
+    assert.match(tddReport.red.stderr_tail, /AssertionError|ERR_ASSERTION/);
     assert.strictEqual(tddReport.green.commit, implCommit);
     assert.strictEqual(tddReport.green.exit_code, 0);
     assert.strictEqual(tddReport.ok, true);
@@ -399,4 +413,16 @@ test("verifyTdd runs in a real git repository with detached base worktree", () =
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("verifyTdd treats a dependency load failure as unavailable evidence", () => {
+  const provider = createVerificationProvider();
+  const report = provider.verifyTdd({
+    command: ["npm", "test"], base_commit: "base", implementer_commit: "head",
+    runner: (_step, _root, _commit, phase) => phase === "red"
+      ? { status: 1, stderr: "Error: Cannot find module 'test-dependency'\ncode: 'MODULE_NOT_FOUND'" }
+      : { status: 0 },
+  });
+  assert.equal(report.ok, false);
+  assert.equal(report.code, "TDD_UNAVAILABLE");
 });

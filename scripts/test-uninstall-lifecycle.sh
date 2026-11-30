@@ -12,7 +12,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # --- Test 1: install → upgrade → upgrade → uninstall restores original -------
 T1="$(mktemp -d)"
-trap 'rm -rf "$T1" "${T2:-}" "${T3:-}" "${T4:-}" "${T5:-}" "${T6:-}" "${T7:-}"' EXIT
+trap 'rm -rf "$T1" "${T2:-}" "${T3:-}" "${T4:-}" "${T5:-}" "${T6:-}" "${T7:-}" "${T8:-}"' EXIT
 (
   export HOME="$T1"
   CD="$HOME/.config/opencode"; AD="$CD/agents"
@@ -248,5 +248,27 @@ T7="$(mktemp -d)"
   ' "$CD/opencode.json" >/dev/null
 ) || fail "uninstall did not restore ask and implementer skill shorthands"
 pass "uninstall restores ask and the implementer skill shorthand"
+
+T8="$(mktemp -d)"
+(
+  export HOME="$T8"
+  CD="$HOME/.config/opencode"
+  mkdir -p "$CD" "$HOME/bin" "$HOME/project"
+  printf '#!/bin/sh\nexit 0\n' >"$HOME/bin/opencode"; chmod +x "$HOME/bin/opencode"
+  export PATH="$HOME/bin:$NODE_BIN_DIR:/usr/bin:/bin"
+  git init -q "$HOME/project"
+  printf '{"permission":"ask"}\n' >"$CD/opencode.json"
+  ( cd "$HOME/project" && "$ROOT/install.sh" ) >/dev/null 2>&1
+  jq -e '.permission["*"] == "ask" and (.permission | keys_unsorted[0]) == "*"' "$CD/opencode.json" >/dev/null
+  ( cd "$HOME/project" && "$ROOT/uninstall.sh" ) >/dev/null 2>&1
+  jq -e '.permission == "ask"' "$CD/opencode.json" >/dev/null
+
+  printf '{"permission":{"external_directory":"ask","bash":"deny"}}\n' >"$CD/opencode.json"
+  ( cd "$HOME/project" && "$ROOT/install.sh" ) >/dev/null 2>&1
+  jq -e '.permission.external_directory["*"] == "ask" and .permission.bash == "deny"' "$CD/opencode.json" >/dev/null
+  ( cd "$HOME/project" && "$ROOT/uninstall.sh" ) >/dev/null 2>&1
+  jq -e '.permission == {"external_directory":"ask","bash":"deny"}' "$CD/opencode.json" >/dev/null
+) || fail "install/uninstall did not round-trip permission shorthands"
+pass "install/uninstall round-trips global and external-directory permission shorthands"
 
 echo "PASS: uninstall lifecycle regressions"

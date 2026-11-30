@@ -177,6 +177,25 @@ test("workflow-aware task verification persists sealed evidence and opens REVIEW
   }
 });
 
+test("post-impact coverage and full-suite policy reach verification discovery", (t) => {
+  const repository = makeRepository();
+  t.after(() => fs.rmSync(repository.root, { recursive: true, force: true }));
+  const state = taskState("incomplete-impact", repository, { require_full: true });
+  writeRunState(repository.root, state);
+  const activeProviders = providers({
+    impactReport: { ok: true, risk: "LOW", confidence: 0.5, analysis_complete: false },
+  });
+  let options;
+  activeProviders.verificationProvider.discover = (input) => {
+    options = input;
+    return plan();
+  };
+  assert.equal(runVerificationLifecycle({ worktree: repository.root, state, providers: activeProviders }).ok, true);
+  assert.equal(options.confidence, 0.5);
+  assert.equal(options.analysis_complete, false);
+  assert.equal(options.require_full, true);
+});
+
 test("failed deterministic verification stays in VERIFYING and blocks the reviewer", () => {
   const repository = makeRepository();
   try {
