@@ -487,3 +487,46 @@ test("plan-advisor Bash permissions fail closed to read-only inspection", () => 
     assert.match(block, /^    "\*": deny/m, `${file} Bash must fail closed`);
   }
 });
+test("OpenCode permission requests receive a one-time reply only for a current direct edit", async (t) => {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-direct-permission-"));
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  const replies = [];
+  const plugin = await NexusPlugin({ worktree, client: {
+    postSessionIdPermissionsPermissionId: async (reply) => replies.push(reply),
+  } });
+  const { createEmptyRunState, writeRunState } = await import("../../scripts/lib/migrate-artifacts.js");
+  let state = writeRunState(worktree, createEmptyRunState("direct", {
+    state: "IMPLEMENTING", fast_path: { mode: "direct", enabled: true },
+    allowed_files: ["src/app.js"],
+  }));
+  const edit = (callID, filePath) => plugin["tool.execute.before"](
+    { tool: "edit", agent: "orchestrator", sessionID: "session", callID },
+    { args: { filePath } },
+  );
+  const ask = (callID, file, sessionID = "session") => plugin.event({ event: {
+    type: "permission.asked",
+    properties: { permission: "edit", id: "request", sessionID, tool: { callID }, patterns: [file] },
+  } });
+
+  await edit("authorized", "src/app.js");
+  await ask("different-call", "src/app.js");
+  await ask("authorized", "src/app.js", "other-session");
+  await ask("authorized", "src/other.js");
+  assert.deepEqual(replies, []);
+  await ask("authorized", "src/app.js");
+  await ask("authorized", "src/app.js");
+  assert.deepEqual(replies, [{
+    path: { id: "session", permissionID: "request" },
+    query: { directory: worktree },
+    body: { response: "once" },
+  }]);
+
+  await edit("out-of-scope", "src/other.js");
+  await ask("out-of-scope", "src/other.js");
+  await edit("stale", "src/app.js");
+  state = writeRunState(worktree, { ...state, state: "VERIFYING" });
+  await ask("stale", "src/app.js");
+  await edit("wrong-phase", "src/app.js");
+  await ask("wrong-phase", "src/app.js");
+  assert.equal(replies.length, 1);
+});

@@ -510,6 +510,7 @@ function cmdTransition(flags) {
   // The CLI's selected worktree is authoritative. Never let an evidence file
   // redirect identity checks or state persistence to a different checkout.
   evidence.worktree = worktree();
+  delete evidence.direct_seal;
   if (to === "IMPLEMENTING" && state.state === "BRAINSTORMING" && isDirectFastPath(state)) {
     const decision = escalationDecision(state, evidence);
     if (decision) {
@@ -531,13 +532,14 @@ function cmdTransition(flags) {
   }
   if (
     to === "VERIFYING" &&
+    state.state === "IMPLEMENTING" &&
     isDirectFastPath(state) &&
     !evidence.implementer_handoff &&
     !evidence.handoff
   ) {
     const sealed = sealDirectSelfEdit(worktree(), {
       runId: state.run_id,
-      allowedFiles: evidence.allowed_files || state.allowed_files || [],
+      allowedFiles: state.allowed_files,
     });
     if (!sealed.ok) {
       console.error(

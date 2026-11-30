@@ -231,6 +231,18 @@ function review(root, base, commit) {
   );
 }
 
+test("advance writes only the explicitly selected run when another run is active", () => {
+  const { root } = project();
+  const init = sh(root, process.execPath, [nexus, "run", "init", "--run-id", "other"]);
+  assert.equal(init.status, 0, init.stderr);
+  const other = runState(root, "other");
+
+  const result = advance(root, ["--run-id", "e2e", "--max-steps", "1"]);
+  assert.equal(result.report.run_id, "e2e");
+  assert.equal(runState(root).state, "BRAINSTORMING");
+  assert.deepEqual(runState(root, "other"), other);
+});
+
 test("advance drives a single-unit run to COMPLETED with two agent boundaries", () => {
   const { root, base } = project();
 

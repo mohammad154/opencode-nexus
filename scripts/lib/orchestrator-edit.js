@@ -164,7 +164,7 @@ export function isImplementerProtectedPath(relative) {
 function patchPaths(patchText) {
   const paths = [];
   for (const line of String(patchText || "").split(/\r?\n/)) {
-    const match = line.match(/^\*\*\*\s+(?:Add|Update|Delete) File:\s*(.+?)\s*$/);
+    const match = line.match(/^\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(.+?)\s*$/);
     if (match) paths.push(match[1].trim());
   }
   return paths;
@@ -382,7 +382,7 @@ export function assessUnknownAgentEdit({ agent, tool, runState = null } = {}) {
   };
 }
 
-export function assessToolEdit({ agent, worktree, input = {}, args = {}, runState = null, env } = {}) {
+export function assessToolEdit({ agent, worktree, directory = worktree, input = {}, args = {}, runState = null, env } = {}) {
   const tool = editToolName(input);
   const deniedTask = assessDirectModeTask({ agent, tool, args, runState });
   if (deniedTask) return deniedTask;
@@ -396,7 +396,12 @@ export function assessToolEdit({ agent, worktree, input = {}, args = {}, runStat
     return null;
   }
   if (!EDIT_TOOLS.has(tool)) return null;
-  const targets = collectEditTargets(args);
+  const targets = collectEditTargets(args).map((target) => ({
+    ...target,
+    filePath: directory && typeof target.filePath === "string"
+      ? path.resolve(directory, target.filePath)
+      : target.filePath,
+  }));
   if (targets.length === 0) {
     if (agent === "orchestrator" || agent === "implementer") {
       return { ok: false, action: "deny", reason: "edit path is missing" };

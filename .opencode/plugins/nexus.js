@@ -12,8 +12,10 @@ import {
   assessOrchestratorEdit,
   assessToolEdit,
   assessUnknownAgentEdit,
+  collectEditTargets,
   editToolName,
 } from "../../scripts/lib/orchestrator-edit.js";
+import { normalizeAllowedFiles, outOfScopePaths } from "../../scripts/lib/direct-scope.js";
 import {
   commandForOrchestratorAsk,
   presentedBashPrompts,
@@ -339,9 +341,12 @@ function injectTextPart(
   else message.parts.unshift(part);
 }
 
-export const NexusPlugin = async ({ worktree, client } = {}) => {
+export const NexusPlugin = async ({ worktree, directory = worktree, client } = {}) => {
   const homeDir = os.homedir();
   const sessionAgents = new Map();
+  const directEdits = new Map();
+  const editKey = (sessionID, callID) => JSON.stringify([sessionID, callID]);
+  const replyPermission = client?.postSessionIdPermissionsPermissionId;
   const watchdog = createSubagentWatchdog({
     budgets: loadRoleBudgets(readInstalledModels()),
     abortChild: (sessionID) => abortSubagentSession(client, sessionID),
@@ -386,6 +391,8 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
     "tool.execute.before": async (input, output) => {
       const sessionID = input?.sessionID || input?.sessionId || null;
       const agent = sessionAgents.get(sessionID) || input?.agent || null;
+      const tool = editToolName(input);
+      const args = output?.args || input?.args || {};
       if (sessionID && agent) sessionAgents.set(sessionID, agent);
       watchdog.before(input, output);
       if (!worktree) return;
@@ -395,12 +402,29 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
         assessToolEdit({
           agent,
           worktree,
+          directory,
           input,
-          args: output?.args || input?.args || {},
+          args,
           runState,
         });
       if (decision && decision.ok === false) {
         throw new Error(decision.reason || "Nexus blocked this edit");
+      }
+      if (
+        typeof replyPermission === "function" &&
+        decision?.reason === "direct-edit" && runState?.state === "IMPLEMENTING" &&
+        sessionID && input.callID && ["edit", "write", "apply_patch"].includes(tool)
+      ) {
+        const allowed = normalizeAllowedFiles(runState.allowed_files);
+        const files = collectEditTargets(args).map(({ filePath }) => path.resolve(directory, filePath));
+        const paths = files.map((file) => path.relative(worktree, file).split(path.sep).join("/"));
+        if (!outOfScopePaths(paths, allowed).length && files.every((file) =>
+          validateContainedPath(worktree, file, { rejectSymlinks: true }).ok
+        )) {
+          directEdits.set(editKey(sessionID, input.callID), {
+            runId: runState.run_id, revision: runState._revision, paths,
+          });
+        }
       }
       // OpenCode 1.19 does not call the permission.ask hook. The bash tool
       // prompts after this hook when the command text matches an ask rule.
@@ -428,6 +452,7 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
 
     "tool.execute.after": async (input) => {
       const parent = input?.sessionID || input?.sessionId || null;
+      directEdits.delete(editKey(parent, input?.callID));
       const child = input?.metadata?.sessionID || input?.metadata?.sessionId || null;
       if (parent && child) watchdog.noteChildSession(parent, child);
       watchdog.after(input);
@@ -452,12 +477,37 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
         args: {},
         runState,
       });
-      if (decision.ok && isDirectFastPath(runState)) output.status = "allow";
-      else if (!decision.ok) output.status = "deny";
+      if (!decision.ok) output.status = "deny";
     },
 
     event: async (input) => {
       const properties = input?.event?.properties || input?.properties || {};
+      if (input?.event?.type === "permission.asked" && properties.permission === "edit") {
+        const { sessionID, id, tool, patterns } = properties;
+        const key = editKey(sessionID, tool?.callID);
+        const edit = directEdits.get(key);
+        if (
+          edit && id && Array.isArray(patterns) && patterns.length &&
+          patterns.every((file) => typeof file === "string" && edit.paths.includes(file.split(path.sep).join("/"))) &&
+          sessionAgents.get(sessionID) === "orchestrator"
+        ) {
+          directEdits.delete(key);
+          const run = latestActiveRunState(worktree);
+          if (run?.state === "IMPLEMENTING" && isDirectFastPath(run) &&
+              run.run_id === edit.runId && run._revision === edit.revision) {
+            try {
+              await replyPermission.call(client, {
+                path: { id: sessionID, permissionID: id },
+                query: { directory },
+                body: { response: "once" },
+              });
+            } catch {
+              // The host keeps its normal prompt if the request cannot be settled.
+            }
+          }
+        }
+        return;
+      }
       const info = properties.info || {};
       const parent = info.parentID || properties.parentID || null;
       const child = info.id || properties.sessionID || null;

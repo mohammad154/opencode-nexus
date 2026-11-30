@@ -48,6 +48,7 @@ test("direct mode reaches COMPLETED through nexus verify", { timeout: 180000 }, 
     assert.equal(init.status, 0, init.stderr);
     const initialized = JSON.parse(init.stdout);
     assert.equal(initialized.state.fast_path.mode, "direct");
+    const baseline = initialized.state.private_baseline.commit;
 
     const brainstorm = run(root, ["transition", "--run-id", "direct-e2e", "--to", "BRAINSTORMING"], env);
     assert.equal(brainstorm.status, 0, brainstorm.stderr);
@@ -70,6 +71,7 @@ test("direct mode reaches COMPLETED through nexus verify", { timeout: 180000 }, 
       env,
     );
     assert.equal(implementing.status, 0, `${implementing.stderr}\n${implementing.stdout}`);
+    assert.equal(JSON.parse(implementing.stdout).state.head_commit, baseline);
     fs.writeFileSync(path.join(root, "src", "app.js"), "export const value = 2;\n");
 
     const verifying = run(root, ["transition", "--run-id", "direct-e2e", "--to", "VERIFYING"], env);
@@ -82,11 +84,19 @@ test("direct mode reaches COMPLETED through nexus verify", { timeout: 180000 }, 
     const verified = run(root, ["verify", "--run-id", "direct-e2e"], env);
     assert.equal(verified.status, 0, `${verified.stderr}\n${verified.stdout}`);
     assert.match(verified.stdout, /PASSED/);
+    const readState = () => JSON.parse(fs.readFileSync(
+      path.join(root, ".opencode", "runs", "direct-e2e", "state.json"), "utf8",
+    ));
+    assert.equal(readState().post_impact.base_commit, baseline);
+    assert.deepEqual(readState().post_impact.changed_files.map((file) => file.path), ["src/app.js"]);
+    assert.equal(readState().post_impact.risk, "MEDIUM");
 
     const finalizing = run(root, ["transition", "--run-id", "direct-e2e", "--to", "FINAL_VERIFYING"], env);
     assert.equal(finalizing.status, 0, `${finalizing.stderr}\n${finalizing.stdout}`);
     const finalVerified = run(root, ["verify", "--run-id", "direct-e2e"], env);
     assert.equal(finalVerified.status, 0, `${finalVerified.stderr}\n${finalVerified.stdout}`);
+    assert.equal(readState().final_post_impact.base_commit, baseline);
+    assert.deepEqual(readState().final_post_impact.changed_files.map((file) => file.path), ["src/app.js"]);
 
     const completed = run(root, ["transition", "--run-id", "direct-e2e", "--to", "COMPLETED"], env);
     assert.equal(completed.status, 0, `${completed.stderr}\n${completed.stdout}`);

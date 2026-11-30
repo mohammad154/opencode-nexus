@@ -642,6 +642,7 @@ function executeStep(plan, facts, runner) {
   }
 
   const run = (argv, opts) => {
+    if (argv[0] !== "impact") argv = [...argv, "--run-id", state.run_id];
     const result = runner(worktree, argv, opts);
     commands.push({
       argv: argv.join(" "),
@@ -856,7 +857,7 @@ export function runAdvance(opts = {}) {
     Math.min(Number(opts.maxSteps) || ADVANCE_MAX_STEPS, ADVANCE_MAX_STEPS),
   );
   const runner = opts.runner || runNexus;
-  const startedAt = Date.now();
+  const startedAt = performance.now();
 
   // Bind to one run id for the whole call: a run that reaches COMPLETED is no
   // longer the "active" run, and advance must still report its own last step.
@@ -976,7 +977,7 @@ export function runAdvance(opts = {}) {
       instruction: stopped.instruction || next?.instruction || null,
     },
     stopped: stopped,
-    elapsed_ms: Date.now() - startedAt,
+    elapsed_ms: Math.round(performance.now() - startedAt),
   };
 
   if (opts.telemetry?.emit) {
