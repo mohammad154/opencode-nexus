@@ -261,7 +261,7 @@ test("M6 a content-hash baseline reports files that changed", () => {
   }
 });
 
-test("M7 apply_patch and multiedit honor paths and the line cap", () => {
+test("M7 apply_patch and multiedit honor paths; direct mode has no line cap", () => {
   const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-patch-"));
   const direct = {
     fast_path: { mode: "direct", enabled: true, repo_history: false, test_suite: false },
@@ -291,8 +291,17 @@ test("M7 apply_patch and multiedit honor paths and the line cap", () => {
     },
     runState: direct,
   });
-  assert.equal(huge.ok, false);
-  assert.match(huge.reason, /20 lines/);
+  assert.equal(huge.ok, true, huge.reason);
+  assert.equal(huge.reason, "direct-edit");
+  const escaped = assessToolEdit({
+    agent: "orchestrator",
+    worktree,
+    input: { tool: "write" },
+    args: { filePath: "../outside.js", content: "nope\n" },
+    runState: direct,
+  });
+  assert.equal(escaped.ok, false);
+  assert.match(escaped.reason, /escapes the worktree/);
   fs.rmSync(worktree, { recursive: true, force: true });
 });
 

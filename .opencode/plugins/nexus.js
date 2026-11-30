@@ -2,7 +2,10 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { buildRunGateReminder } from "../../scripts/lib/run-gate.js";
+import {
+  buildRunGateReminder,
+  shouldInjectControlPlaneLoop,
+} from "../../scripts/lib/run-gate.js";
 import { latestActiveRunState } from "../../scripts/lib/migrate-artifacts.js";
 import { validateContainedPath } from "../../scripts/lib/filesystem-boundary.js";
 import {
@@ -74,12 +77,12 @@ function buildCompactRouter() {
     "Nexus workflow protocol v5 installed (the npm package remains on its 4.x release line). Load detailed instructions only with the native skill tool when needed.",
     "Route: start → nexus-using-nexus; clarify → nexus-brainstorming; plan → nexus-writing-plans; advisor → plan-advisor; check → PLANNED; pre-impact → nexus-impact-analysis; units → nexus-orchestrating; branches → nexus-using-feature-branches; finish → nexus-finishing-a-development-branch; blocked → nexus-reconcile.",
     "Autonomy: after the plan is confirmed, continue safe commands and Task-dispatches in the same turn. Do not ask to continue, test, review, fix, merge, or clean up under the default policy; ask only for plan decisions or critical irreversible/external approval.",
-    "Three invariants: (1) direct mode: five-line plan, no PLAN.md/advisor/branch; else brainstorm then PLAN.md (2) fresh pre-impact before standard implementer dispatch (3) reviewer APPROVED; direct mode reviews on second failure or HIGH risk.",
+    "Invariants: (1) direct = five-line plan, no PLAN.md/advisor/branch/child agents; else brainstorm then PLAN.md (2) fresh pre-impact before standard implementer dispatch (3) standard reviewer APPROVED; direct self-reviews after second failure or HIGH risk.",
     "State: active-run/state.json, not CONTEXT.md. Never reset/restore/clean/delete files.",
-    "Portable commands: nexus project-init | nexus next | nexus run ... | nexus impact ... | nexus estimate ...",
-    "Use nexus run for gates and nexus next for the deterministic next step, including REQUIRED_DISPATCH. Do not assume repo-local scripts/ exists.",
-    "Execution: orchestrator, implementer, reviewer; plan-advisor only while planning. Reviewer follows PASSED verification; verification is deterministic. Direct mode: edit <=20 lines or one implementer.",
-    "Lifecycle: CREATED → BRAINSTORMING ↔ WAITING_FOR_USER → PLANNED → TASK_IMPACT_READY → IMPLEMENTING → VERIFYING → REVIEWING → FINAL_REVIEWING → FINAL_VERIFYING → COMPLETED. Follow nexus next for timeout resume, one sealed repair, review packages, and final approval; never create a verifier subagent.",
+    "Commands: nexus project-init | nexus next | nexus run ... | nexus impact ... | nexus estimate ...",
+    "Standard: nexus next for REQUIRED_DISPATCH. Direct: single-agent edit+check, no nexus next loop, no Task children, no line cap.",
+    "Roster: orchestrator/implementer/reviewer (standard); plan-advisor while planning only. Direct: orchestrator edits, verifies, self-reviews when owed.",
+    "Lifecycle: CREATED → BRAINSTORMING ↔ WAITING_FOR_USER → PLANNED → TASK_IMPACT_READY → IMPLEMENTING → VERIFYING → REVIEWING → FINAL_REVIEWING → FINAL_VERIFYING → COMPLETED. Standard path: nexus next for timeout resume, sealed repair, review packages; never a verifier subagent.",
     "</EXTREMELY_IMPORTANT>",
   ].join("\n");
 }
@@ -217,7 +220,9 @@ function summarizePlan(planText) {
 
 function buildGateInjection(worktree) {
   const activeRun = readRunStateSummary(worktree);
-  const gate = buildRunGateReminder(activeRun?.state ?? null, { worktree });
+  const runState = activeRun?.state ?? null;
+  if (runState && !shouldInjectControlPlaneLoop(runState)) return null;
+  const gate = buildRunGateReminder(runState, { worktree });
   if (!gate) return null;
   return `<EXTREMELY_IMPORTANT>\n${GATE_MARKER}\n${gate}\n</EXTREMELY_IMPORTANT>`;
 }
@@ -528,9 +533,11 @@ export const NexusPlugin = async ({ worktree, client } = {}) => {
 
       chunks.push(activeRun.text);
 
-      const gate = buildRunGateReminder(activeRun.state, { worktree });
-      if (gate) {
-        chunks.push(gate);
+      if (shouldInjectControlPlaneLoop(activeRun.state)) {
+        const gate = buildRunGateReminder(activeRun.state, { worktree });
+        if (gate) {
+          chunks.push(gate);
+        }
       }
 
       chunks.push(

@@ -1,17 +1,20 @@
 /**
- * Direct-mode orchestrator edits are at most 20 lines and must stay inside
- * the worktree. Control-plane paths stay writable so the orchestrator can
- * persist its own state. Protected implementer paths cannot be escaped with
- * `..` once the path is resolved.
+ * Direct-mode orchestrator edits stay inside the worktree with no line cap.
+ * Control-plane paths stay writable so the orchestrator can persist its own
+ * state, except CLI-owned run state (`.opencode/runs`, `.opencode/active-run`):
+ * direct mode trusts the mode recorded there, so only the nexus CLI may write
+ * it. Protected implementer paths cannot be escaped with `..` once the path is
+ * resolved. Child Task dispatches are denied in direct mode.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateContainedPath } from "./filesystem-boundary.js";
-import { isDirectFastPath, DIRECT_EDIT_LINE_LIMIT } from "./fast-path.js";
+import { isDirectFastPath } from "./fast-path.js";
 import { assessOrchestratorBash, splitOrchestratorBash } from "./orchestrator-bash.js";
 import { agentPermission, evaluatePermissionRules } from "./permission-match.js";
 import { protectedStateRoot } from "./protected-state.js";
+import { normalizeSubagentRole } from "./subagent-budget.js";
 
 const AGENTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "agents");
 const allowlistedBashRules = new Map();
@@ -129,6 +132,28 @@ export function isOrchestratorControlPath(relative) {
   );
 }
 
+const RUN_STATE_CONTROL_PATHS = [".opencode/runs", ".opencode/active-run"];
+
+export function isRunStateControlPath(relative) {
+  const file = String(relative || "").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+  return RUN_STATE_CONTROL_PATHS.some((prefix) => file === prefix || file.startsWith(`${prefix}/`));
+}
+
+function realpathOrAncestor(absolute) {
+  try {
+    return fs.realpathSync.native(absolute);
+  } catch {
+    const parent = path.dirname(absolute);
+    if (parent === absolute) return absolute;
+    return path.join(realpathOrAncestor(parent), path.basename(absolute));
+  }
+}
+
+function resolvesIntoRunState(worktree, absolute) {
+  const root = realpathOrAncestor(path.resolve(worktree));
+  return isRunStateControlPath(path.relative(root, realpathOrAncestor(absolute)));
+}
+
 export function isImplementerProtectedPath(relative) {
   const file = comparePath(relative);
   const prefixes = IMPLEMENTER_PROTECTED.map((prefix) => comparePath(prefix));
@@ -221,13 +246,45 @@ export { assessOrchestratorBash };
 /**
  * @returns {{ ok: boolean, action?: "allow"|"deny", reason?: string, relative?: string }}
  */
+/**
+ * Direct mode is single-agent: deny Task dispatch of implementer, reviewer,
+ * and plan-advisor so the orchestrator cannot reopen the multi-agent loop.
+ */
+export function assessDirectModeTask({ agent, tool, args = {}, runState = null } = {}) {
+  if (!isDirectFastPath(runState)) return null;
+  if (String(agent || "").trim() !== "orchestrator") return null;
+  const name = String(tool || "").trim().toLowerCase();
+  if (name !== "task" && name !== "call_omo_agent") return null;
+  const role = normalizeSubagentRole(
+    args.subagent_type ||
+      args.subagentType ||
+      args.agent ||
+      args.type ||
+      args.role ||
+      "",
+  );
+  if (!role) {
+    return {
+      ok: false,
+      action: "deny",
+      reason:
+        "direct mode is single-agent: do not Task-dispatch a child; edit and check in this session",
+    };
+  }
+  return {
+    ok: false,
+    action: "deny",
+    reason: `direct mode is single-agent: do not dispatch ${role}; continue in this session`,
+  };
+}
+
 export function assessOrchestratorEdit({
   worktree,
   filePath,
   args = {},
   runState = null,
   env = process.env,
-  lineLimit = DIRECT_EDIT_LINE_LIMIT,
+  lineLimit = null,
   lineCount = null,
 } = {}) {
   if (!filePath || typeof filePath !== "string") {
@@ -252,6 +309,14 @@ export function assessOrchestratorEdit({
       relative: located.relative,
     };
   }
+  if (isRunStateControlPath(located.relative) || resolvesIntoRunState(worktree, located.absolute)) {
+    return {
+      ok: false,
+      action: "deny",
+      reason: "orchestrator may not write Nexus run state (.opencode/runs, .opencode/active-run); only the nexus CLI writes it",
+      relative: located.relative,
+    };
+  }
   if (isOrchestratorControlPath(located.relative)) {
     return { ok: true, action: "allow", reason: "control-plane", relative: located.relative };
   }
@@ -262,14 +327,20 @@ export function assessOrchestratorEdit({
   if (!isDirectFastPath(runState)) {
     return { ok: false, action: "deny", reason: "production edits require direct mode" };
   }
-  const lines = Number.isFinite(lineCount) ? lineCount : editLineCount(args);
-  if (lines > lineLimit) {
-    return {
-      ok: false,
-      action: "deny",
-      reason: `direct-mode orchestrator edits are limited to ${lineLimit} lines (got ${lines})`,
-      relative: located.relative,
-    };
+  const limit =
+    lineLimit == null || lineLimit === ""
+      ? null
+      : Number(lineLimit);
+  if (Number.isFinite(limit) && limit >= 0) {
+    const lines = Number.isFinite(lineCount) ? lineCount : editLineCount(args);
+    if (lines > limit) {
+      return {
+        ok: false,
+        action: "deny",
+        reason: `direct-mode orchestrator edits are limited to ${limit} lines (got ${lines})`,
+        relative: located.relative,
+      };
+    }
   }
   return { ok: true, action: "allow", reason: "direct-edit", relative: located.relative };
 }
@@ -313,6 +384,8 @@ export function assessUnknownAgentEdit({ agent, tool, runState = null } = {}) {
 
 export function assessToolEdit({ agent, worktree, input = {}, args = {}, runState = null, env } = {}) {
   const tool = editToolName(input);
+  const deniedTask = assessDirectModeTask({ agent, tool, args, runState });
+  if (deniedTask) return deniedTask;
   if (tool === "bash" || tool === "shell") {
     const command = args.command || args.cmd || "";
     if (agent === "orchestrator") return assessOrchestratorBash(command, { worktree });
@@ -331,9 +404,7 @@ export function assessToolEdit({ agent, worktree, input = {}, args = {}, runStat
     return null;
   }
   if (agent === "orchestrator") {
-    let productionLines = 0;
     let sawProduction = false;
-    let countedPatch = false;
     for (const target of targets) {
       if (isInstalledPackageEdit(worktree, target.filePath)) {
         return { ok: false, action: "deny", reason: "edits to the installed Nexus package are denied" };
@@ -344,26 +415,11 @@ export function assessToolEdit({ agent, worktree, input = {}, args = {}, runStat
         args: target.args,
         runState,
         env,
-        lineLimit: Number.POSITIVE_INFINITY,
+        lineLimit: null,
       });
       if (!pathDecision.ok) return pathDecision;
       if (pathDecision.reason === "control-plane") continue;
       sawProduction = true;
-      if (Number.isFinite(target.lineCount)) {
-        if (!countedPatch) {
-          productionLines += target.lineCount;
-          countedPatch = true;
-        }
-      } else {
-        productionLines += editLineCount(target.args || {});
-      }
-    }
-    if (sawProduction && productionLines > DIRECT_EDIT_LINE_LIMIT) {
-      return {
-        ok: false,
-        action: "deny",
-        reason: `direct-mode orchestrator edits are limited to ${DIRECT_EDIT_LINE_LIMIT} lines (got ${productionLines})`,
-      };
     }
     return { ok: true, action: "allow", reason: sawProduction ? "direct-edit" : "control-plane" };
   }

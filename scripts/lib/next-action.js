@@ -662,12 +662,12 @@ function resolveNextActionInternal(runState, opts = {}) {
           skill: "nexus-orchestrating",
           command: "nexus run transition --to IMPLEMENTING",
           instruction:
-            "Direct mode. Keep the five-line session plan in the conversation. Do not write PLAN.md, do not dispatch plan-advisor, and do not create a branch. Edit at most 20 lines yourself or Task-dispatch one implementer in this directory, then run the check.",
+            "Direct mode is single-agent. Keep the five-line session plan. Do not write PLAN.md, do not dispatch plan-advisor/implementer/reviewer, do not create a branch, and do not drive the run with nexus next every turn. Transition to IMPLEMENTING, edit the work yourself in this directory, then run the check.",
           steps: [
             "Use the session_plan stored on the run",
             "nexus run transition --to IMPLEMENTING with session_plan, allowed_files, and acceptance criteria",
-            "Edit at most 20 lines or Task-dispatch one implementer in this directory",
-            "Run the discovered or declared check",
+            "Edit production files yourself in this directory (no line cap, no child agents)",
+            "Run the discovered or declared check with nexus verify",
           ],
         };
       }
@@ -862,9 +862,9 @@ function resolveNextActionInternal(runState, opts = {}) {
           skill: "nexus-orchestrating",
           command: "nexus run transition --to VERIFYING",
           instruction:
-            "Direct mode. Edit at most 20 lines yourself or Task-dispatch one implementer in this directory. Then transition to VERIFYING and run the check. No feature branch.",
+            "Direct mode is single-agent. Edit the work yourself in this directory (no line cap). Do not Task-dispatch implementer, reviewer, or plan-advisor, and do not loop on nexus next. When the edit is ready, transition to VERIFYING and run the check. No feature branch.",
           steps: [
-            "Edit at most 20 lines, or Task-dispatch one implementer in this directory",
+            "Edit production files yourself in this directory",
             "nexus run transition --to VERIFYING",
             "Run the discovered or declared check with nexus verify",
           ],
@@ -924,13 +924,20 @@ function resolveNextActionInternal(runState, opts = {}) {
             agent: null,
             skill: "nexus-orchestrating",
             command: "nexus run transition --to REVIEWING",
-            instruction:
-              "Task verification passed. Authorize REVIEWING, then dispatch the independent reviewer.",
-            steps: [
-              "nexus run transition --to REVIEWING",
-              "nexus review-package --scope task --json",
-              "Task-dispatch agent: reviewer (review_scope=task)",
-            ],
+            instruction: isDirectFastPath(runState)
+              ? "Task verification passed and direct-mode review is owed (second failure or HIGH/CRITICAL risk). Authorize REVIEWING, then review in this session — do not Task-dispatch a reviewer."
+              : "Task verification passed. Authorize REVIEWING, then dispatch the independent reviewer.",
+            steps: isDirectFastPath(runState)
+              ? [
+                  "nexus run transition --to REVIEWING",
+                  "nexus review-package --scope task --json",
+                  "Review in this session and write the reviewer handoff (no child agent)",
+                ]
+              : [
+                  "nexus run transition --to REVIEWING",
+                  "nexus review-package --scope task --json",
+                  "Task-dispatch agent: reviewer (review_scope=task)",
+                ],
           };
         case "RUNNING":
         case "TIMED_OUT":
@@ -1004,6 +1011,25 @@ function resolveNextActionInternal(runState, opts = {}) {
       }
       const loop = exhaustedFixLoop(runState);
       if (loop) return fixLoopBlock(runId, state, loop);
+      if (isDirectFastPath(runState)) {
+        return {
+          ok: true,
+          run_id: runId,
+          state,
+          action: "direct_review",
+          agent: null,
+          skill: "nexus-orchestrating",
+          command: "nexus review-package --scope task --json",
+          instruction:
+            "Direct mode review is in-session. After a second check failure or HIGH/CRITICAL risk, review the change yourself in this session. Do not Task-dispatch a reviewer. Write the review handoff under .opencode/handoffs/, then continue.",
+          steps: [
+            "nexus review-package --scope task --json",
+            "Review the sealed package yourself in this session (no child reviewer)",
+            "Write .opencode/handoffs/<id>-reviewer.json",
+            "If APPROVED: FINAL_VERIFYING; if REQUEST_CHANGES: fix yourself, then verify again",
+          ],
+        };
+      }
       if (stateHasSingleUnit(runState)) {
         return {
           ok: true,
@@ -1052,6 +1078,24 @@ function resolveNextActionInternal(runState, opts = {}) {
       }
       const loop = exhaustedFixLoop(runState);
       if (loop) return fixLoopBlock(runId, state, loop);
+      if (isDirectFastPath(runState)) {
+        return {
+          ok: true,
+          run_id: runId,
+          state,
+          action: "direct_review",
+          agent: null,
+          skill: "nexus-orchestrating",
+          command: "nexus review-package --scope final --json",
+          instruction:
+            "Direct mode final review is in-session. Review the whole change yourself; do not Task-dispatch a reviewer.",
+          steps: [
+            "nexus review-package --scope final --json",
+            "Review yourself in this session and write the reviewer handoff",
+            "If APPROVED: FINAL_VERIFYING; if REQUEST_CHANGES: fix yourself and re-verify",
+          ],
+        };
+      }
       return {
         ok: true,
         run_id: runId,

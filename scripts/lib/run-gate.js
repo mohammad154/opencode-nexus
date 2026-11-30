@@ -6,6 +6,7 @@ import {
   resolveNextAction,
   appendNextActionToGate,
 } from "./next-action.js";
+import { isDirectFastPath } from "./fast-path.js";
 
 const TERMINAL_RUN_STATES = new Set(["COMPLETED", "FAILED"]);
 
@@ -21,16 +22,30 @@ const IMPLEMENTING_STATES = new Set(["IMPLEMENTING"]);
 
 function resolveState(activeRun) {
   if (typeof activeRun === "string") {
-    return { state: activeRun, run_id: null };
+    return { state: activeRun, run_id: null, fast_path: null };
   }
   if (activeRun && typeof activeRun === "object") {
-    return { state: activeRun.state || null, run_id: activeRun.run_id || null };
+    return {
+      state: activeRun.state || null,
+      run_id: activeRun.run_id || null,
+      fast_path: activeRun.fast_path || null,
+    };
   }
-  return { state: null, run_id: null };
+  return { state: null, run_id: null, fast_path: null };
 }
 
 /**
- * @param {{ state?: string, run_id?: string } | string | null | undefined} activeRun
+ * Direct mode must not inject a nexus-next control-plane loop every turn.
+ * Return null so the plugin skips the gate injection and the agent can edit.
+ */
+export function shouldInjectControlPlaneLoop(activeRun) {
+  if (typeof activeRun === "string") return true;
+  if (!activeRun || typeof activeRun !== "object") return true;
+  return !isDirectFastPath(activeRun);
+}
+
+/**
+ * @param {{ state?: string, run_id?: string, fast_path?: object } | string | null | undefined} activeRun
  * @param {{ worktree?: string|null, includeNextAction?: boolean }} [opts]
  * @returns {string | null}
  */
@@ -39,6 +54,13 @@ export function buildRunGateReminder(activeRun, opts = {}) {
   const includeNext = opts.includeNextAction !== false;
   const worktree = opts.worktree || null;
   const currentHead = opts.current_head || opts.currentHead || null;
+  const direct = typeof activeRun === "object" && activeRun ? isDirectFastPath(activeRun) : false;
+
+  // Direct mode: no per-turn control-plane injection. Callers that still want
+  // a one-shot status string can pass includeNextAction=false with a direct run.
+  if (direct && opts.forceDirectGate !== true) {
+    return null;
+  }
 
   let gate = null;
 
@@ -64,6 +86,12 @@ export function buildRunGateReminder(activeRun, opts = {}) {
     gate = [
       "## Nexus Run Gate",
       `Run ${runId || "unknown"} is FAILED. Inspect the recorded failure and reconcile or start a new run; do not silently retry destructive work.`,
+    ].join("\n");
+  } else if (direct) {
+    gate = [
+      "## Nexus Direct Mode",
+      `Active run ${runId || "unknown"} is in ${state}.`,
+      "Single-agent: edit and check in this session. No child Task dispatch. No nexus next loop.",
     ].join("\n");
   } else if (PRE_IMPLEMENTING.has(state)) {
     gate = [
@@ -137,7 +165,7 @@ export function buildRunGateReminder(activeRun, opts = {}) {
   }
 
   if (!gate) return null;
-  if (!includeNext) return gate;
+  if (!includeNext || direct) return gate;
   return appendNextActionToGate(gate, next);
 }
 

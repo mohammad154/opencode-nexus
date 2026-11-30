@@ -36,7 +36,12 @@ const HARD_PIPELINE_SIGNALS = Object.freeze([
   "UNKNOWN_IMPACT",
 ]);
 
-export const DIRECT_EDIT_LINE_LIMIT = 20;
+/**
+ * Legacy name kept for importers. Direct mode no longer caps orchestrator
+ * edits; the orchestrator is the sole editor and may change any in-scope size.
+ * @deprecated Use null / unlimited — kept as Infinity so old comparisons stay open.
+ */
+export const DIRECT_EDIT_LINE_LIMIT = Number.POSITIVE_INFINITY;
 
 function numericOrLength(value) {
   return Array.isArray(value) ? value.length : Number(value);
@@ -299,7 +304,10 @@ export function selectFastPath(input = {}, options = {}) {
     worktree: !direct,
     branch: !direct,
     reviewer: direct ? "on-second-failure-or-high" : "always",
-    orchestrator_edit_lines: direct ? DIRECT_EDIT_LINE_LIMIT : 0,
+    // null = unlimited self-edit; 0 = orchestrator must not edit production files
+    orchestrator_edit_lines: direct ? null : 0,
+    child_agents: !direct,
+    control_plane_loop: !direct,
     reasons,
     signals,
     session_plan: direct ? buildSessionPlan(input) : null,
