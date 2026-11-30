@@ -93,6 +93,7 @@ Subcommands:
   classify          Classify and optionally apply (--apply)
   transition        Transition state (--to STATE; PLANNED supports --plan-check)
   validate-handoff  Validate a handoff JSON (--role ROLE --file path)
+  handoff-template  Print a minimal valid handoff JSON template (--role ROLE)
   status            Show run state
   resume            Resume from durable state
   drift             Assess plan drift

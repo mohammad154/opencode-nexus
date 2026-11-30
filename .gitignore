@@ -22,3 +22,6 @@ graphify-out/
 # Editor / OS
 *.bak.*
 .DS_Store
+
+# Local Terminal-Bench run logs
+bench-logs/

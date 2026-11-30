@@ -205,3 +205,85 @@ test("impact analysis keeps candidate-edited source visible under frozen policy"
   assert.equal(report.ok, true);
   assert.ok(report.changed_files.some((entry) => entry.path === "src/value.js"));
 });
+
+test("CLI allows VERIFYING -> BLOCKED (non-tamper) -> VERIFYING without false CONTROL_PLANE_TAMPERED", () => {
+  const worktree = tempDir("nexus-control-plane-resume-");
+  try {
+    const git = (...args) => spawnSync("git", args, { cwd: worktree, encoding: "utf8" });
+    assert.equal(git("init", "--quiet").status, 0);
+    assert.equal(git("config", "user.name", "Nexus Test").status, 0);
+    assert.equal(git("config", "user.email", "nexus@example.test").status, 0);
+    write(path.join(worktree, "src", "a.js"), "export const a = 1;\n");
+    assert.equal(git("add", "src/a.js").status, 0);
+    assert.equal(git("commit", "-qm", "base").status, 0);
+    const base = String(git("rev-parse", "HEAD").stdout).trim();
+    write(path.join(worktree, "src", "a.js"), "export const a = 2;\n");
+    assert.equal(git("add", "src/a.js").status, 0);
+    assert.equal(git("commit", "-qm", "impl").status, 0);
+    const implHead = String(git("rev-parse", "HEAD").stdout).trim();
+
+    const policyPath = path.join(worktree, ".opencode", "config", "scope-policy.json");
+    write(policyPath, JSON.stringify({ ignored: [] }));
+    const snapshot = createPolicySnapshot(worktree, {
+      runId: "run-resume-verify",
+      unitOrTask: "unit-1",
+      baseCommit: base,
+      planCommit: base,
+      sourceCommit: implHead,
+    });
+    const state = createEmptyRunState("run-resume-verify", {
+      state: "VERIFYING",
+      current_unit: "unit-1",
+      run_base_commit: base,
+      plan_commit: base,
+      head_commit: base,
+      implementer_commit: implHead,
+      allowed_files: ["src/a.js"],
+      branch: "master",
+      policy_snapshot: snapshot,
+      policy_snapshot_required: true,
+      last_implementer_handoff: {
+        schema_version: "1.1",
+        run_id: "run-resume-verify",
+        unit_or_task: "unit-1",
+        agent: "implementer",
+        base_commit: base,
+        created_at: "2026-01-01T00:00:00Z",
+        status: "DONE",
+        commit: implHead,
+        files_changed: ["src/a.js"],
+        tests: [{ name: "t1", command: "npm test", status: "PASS" }],
+        development_checks: [{ id: "c1", cmd: "npm test", pass: true }],
+        drift_check: { pass: true, drift: "NONE", commit_distance: 0 },
+        impact: { verified: true },
+      },
+    });
+    writeRunState(worktree, state);
+    assert.equal(captureControlPlaneSnapshot(worktree, { runId: state.run_id }).ok, true);
+
+    const cli = path.resolve(import.meta.dirname, "../scripts/nexus-run.js");
+    const runCli = (args) =>
+      spawnSync(process.execPath, [cli, ...args], {
+        cwd: worktree,
+        env: { ...process.env, NEXUS_WORKTREE: worktree },
+        encoding: "utf8",
+      });
+
+    const blocked = runCli([
+      "transition",
+      "--run-id",
+      state.run_id,
+      "--to",
+      "BLOCKED",
+      "--json",
+      JSON.stringify({ code: "VERIFICATION_UNAVAILABLE", reason: "missing check script" }),
+    ]);
+    assert.equal(blocked.status, 0, `${blocked.stdout}\n${blocked.stderr}`);
+
+    const resumed = runCli(["transition", "--run-id", state.run_id, "--to", "VERIFYING"]);
+    assert.equal(resumed.status, 0, `${resumed.stdout}\n${resumed.stderr}`);
+    assert.equal(JSON.parse(resumed.stdout).state.state, "VERIFYING");
+  } finally {
+    fs.rmSync(worktree, { recursive: true, force: true });
+  }
+});

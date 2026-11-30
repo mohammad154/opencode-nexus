@@ -1161,10 +1161,18 @@ export function checkPlan(plan, options = {}) {
       errors.push({ code: "UNIT_COUNT_MISMATCH", message: `justification says ${justification.number_of_units} units but plan defines ${units.length}` });
     }
     if (!justification.why_not_fewer) {
-      errors.push({ code: "MISSING_FEWER_JUSTIFICATION", message: "Execution Unit Justification needs a Why not fewer rationale" });
+      errors.push({
+        code: "MISSING_FEWER_JUSTIFICATION",
+        message:
+          'Execution Unit Justification needs a "- Why not fewer: <reason>" bullet under "## Execution Unit Justification"',
+      });
     }
     if (!justification.why_not_more) {
-      errors.push({ code: "MISSING_MORE_JUSTIFICATION", message: "Execution Unit Justification needs a Why not more rationale" });
+      errors.push({
+        code: "MISSING_MORE_JUSTIFICATION",
+        message:
+          'Execution Unit Justification needs a "- Why not more: <reason>" bullet under "## Execution Unit Justification"',
+      });
     }
   }
 

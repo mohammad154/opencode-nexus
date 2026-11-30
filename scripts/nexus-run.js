@@ -174,7 +174,12 @@ function recordTrajectory(flags, action, observation, state, request = process.a
 function failCli(flags, command, error, code = 2) {
   const message = String(error?.message || error);
   const state = (() => {
-    try { return resolveRun(flags); } catch { return null; }
+    try {
+      const wt = worktree();
+      return flags["run-id"] ? readRunState(wt, flags["run-id"]) : latestActiveRunState(wt);
+    } catch {
+      return null;
+    }
   })();
   recordTrajectory(flags, { command, failed: true }, { ok: false, error: message }, state);
   console.error(JSON.stringify({ ok: false, error: message }));
@@ -589,7 +594,9 @@ function cmdTransition(flags) {
 
   if (
     to === "VERIFYING" &&
-    (state.policy_snapshot_required === true || state.policy_snapshot)
+    (state.policy_snapshot_required === true || state.policy_snapshot) &&
+    (state.state === "IMPLEMENTING" ||
+      (state.state === "BLOCKED" && state.block_code === "CONTROL_PLANE_TAMPERED"))
   ) {
     const integrity = verifyControlPlaneSnapshot(worktree(), {
       runId: state.run_id,
@@ -699,6 +706,7 @@ function cmdTransition(flags) {
     };
   }
   writeRunState(worktree(), r.state);
+  refreshControllerSnapshotIfEligible(worktree(), r.state);
   if (to === "IMPLEMENTING") {
     const captured = captureControlPlaneSnapshot(worktree(), {
       runId: r.state.run_id,
@@ -1085,6 +1093,7 @@ function cmdVerify(flags) {
       resume: flags.resume === true,
       onProgress: progress,
     });
+    refreshControllerSnapshotIfEligible(wt, result.state || state);
     recordTrajectory(
       flags,
       { command: "verify", resume: flags.resume === true, phase: result.phase || null },
@@ -1175,10 +1184,140 @@ function cmdVerify(flags) {
   if (!run.ok) process.exit(2);
 }
 
+function cmdHandoffTemplate(flags) {
+  const role = String(flags.role || "implementer").trim().toLowerCase();
+  const state = (() => {
+    try {
+      return flags["run-id"] ? readRunState(worktree(), flags["run-id"]) : latestActiveRunState(worktree());
+    } catch {
+      return null;
+    }
+  })();
+  const runId = state?.run_id || "<run_id>";
+  const unitId = state?.current_unit || "unit-1";
+  const now = new Date().toISOString();
+  const baseCommit = state?.head_commit || state?.run_base_commit || "<base_commit>";
+  const templates = {
+    implementer: {
+      schema_version: "1.1",
+      run_id: runId,
+      unit_or_task: unitId,
+      agent: "implementer",
+      base_commit: baseCommit,
+      created_at: now,
+      status: "DONE",
+      commit: "<git_commit_sha>",
+      files_changed: ["<path>"],
+      tasks_completed: ["Implemented unit-1"],
+      tests: [{ name: "<check>", command: "<cmd>", status: "PASS" }],
+      development_checks: [{ id: "check-1", cmd: "<cmd>", pass: true }],
+      drift_check: { pass: true, drift: "NONE", commit_distance: 0 },
+      impact: { verified: true },
+    },
+    reviewer: {
+      schema_version: "1.2",
+      id: `${runId}-${unitId}-reviewer`,
+      run_id: runId,
+      agent: "reviewer",
+      base_commit: baseCommit,
+      created_at: now,
+      review_scope: "task",
+      unit_or_task: unitId,
+      reviewed_commit: "<reviewed_commit_sha>",
+      review_package: {
+        digest_sha256: "<review_package_digest_sha256>",
+      },
+      verdict: "REQUEST_CHANGES",
+      files_reviewed: ["<path>"],
+      acceptance: [
+        {
+          id: `${unitId}/AC1`,
+          status: "PASS",
+          evidence: [{ file: "<path>", line: 1, reason: "<why this status>" }],
+        },
+      ],
+      checks: [
+        { category: "correctness", status: "PASS", evidence: "<evidence>" },
+        { category: "test_quality", status: "PASS", evidence: "<evidence>" },
+        { category: "impact", status: "PASS", evidence: "<evidence>" },
+      ],
+      adversarial_checks: [],
+      findings: [],
+    },
+    "plan-advisor": {
+      schema_version: "1.0",
+      agent: "plan-advisor",
+      calls: 1,
+      read_only: true,
+      permission_profile: "read-only-bash-allowlist",
+      plan_verdict: "KEEP",
+      simpler_approach_available: false,
+      units: [
+        {
+          id: "unit-1",
+          user_outcome: "<behavior>",
+          independently_shippable: false,
+          review_boundary: "NONE",
+          estimated_lines: 80,
+          verdict: "KEEP",
+          action: "KEEP",
+          with: null,
+          reason_code: "NONE",
+          reason: "<reason>",
+        },
+      ],
+      missing_dependencies: [],
+      missing_edge_cases: [],
+      risk_misses: [],
+      recommended_unit_count: 1,
+    },
+  };
+  if (!templates[role]) {
+    console.error(JSON.stringify({ ok: false, error: `unknown role ${role}; use implementer|reviewer|plan-advisor` }));
+    process.exit(2);
+  }
+  console.log(JSON.stringify(templates[role], null, 2));
+}
+
+function handleSubcommandHelp(cmd, flags, positionals) {
+  if (flags.help !== true && !positionals.includes("-h")) return false;
+  const helpMap = {
+    init: "Usage: nexus run init [--run-id <id>] [--force] [--no-triage]",
+    classify: "Usage: nexus run classify [--run-id <id>] [--apply] [--input file|--json '{}']",
+    transition:
+      "Usage: nexus run transition --to <STATE> [--run-id <id>] [--plan-check] [--implementer-handoff-file <path>] [--review-handoff-file <path>] [--json '{}']",
+    "validate-handoff": "Usage: nexus run validate-handoff --role <implementer|reviewer|plan-advisor> --file <path>",
+    "handoff-template": "Usage: nexus run handoff-template --role <implementer|reviewer|plan-advisor> [--run-id <id>]",
+    status: "Usage: nexus run status [--run-id <id>]",
+    resume: "Usage: nexus run resume [--run-id <id>]",
+    drift: "Usage: nexus run drift [--plan-commit <sha>] [--commit-distance N] [--input file|--json '{}']",
+    "can-transition": "Usage: nexus run can-transition --to <STATE> [--run-id <id>] [--json '{}']",
+    inspect: "Usage: nexus run inspect [--run-id <id>]",
+    worktree: "Usage: nexus run worktree <create|list|remove> [flags]",
+    baseline: "Usage: nexus baseline [--run-id <id>]",
+    verify: "Usage: nexus verify [--run-id <id>] [--resume] [--baseline] [--compare [path]] [--json]",
+    cleanup: "Usage: nexus run cleanup [--run-id <id>]",
+  };
+  if (helpMap[cmd]) {
+    console.log(helpMap[cmd]);
+    return true;
+  }
+  return false;
+}
+
+function refreshControllerSnapshotIfEligible(wt, state) {
+  if (!state?.run_id) return;
+  if (state.state === "IMPLEMENTING") return;
+  if (state.block_code === "CONTROL_PLANE_TAMPERED") return;
+  if (state.policy_snapshot_required !== true && !state.policy_snapshot) return;
+  captureControlPlaneSnapshot(wt, { runId: state.run_id });
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
   const flags = args.flags;
+  if (cmd && handleSubcommandHelp(cmd, flags, args._)) return;
   try {
     switch (cmd) {
       case "init":
@@ -1189,6 +1328,8 @@ function main() {
         return cmdTransition(flags);
       case "validate-handoff":
         return cmdValidateHandoff(flags);
+      case "handoff-template":
+        return cmdHandoffTemplate(flags);
       case "status":
         return cmdStatus(flags);
       case "resume":

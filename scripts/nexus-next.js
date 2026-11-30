@@ -17,6 +17,10 @@ import {
 } from "./lib/migrate-artifacts.js";
 
 const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("Usage: nexus next [--run-id <id>] [--json]");
+  process.exit(0);
+}
 function flag(name) {
   const i = args.indexOf(name);
   if (i === -1) return undefined;

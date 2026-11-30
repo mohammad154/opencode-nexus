@@ -392,7 +392,7 @@ export function assessToolEdit({ agent, worktree, directory = worktree, input = 
   if (deniedTask) return deniedTask;
   if (tool === "bash" || tool === "shell") {
     const command = args.command || args.cmd || "";
-    if (agent === "orchestrator") return assessOrchestratorBash(command, { worktree });
+    if (agent === "orchestrator") return assessOrchestratorBash(command, { worktree, runState });
     if (agent === "implementer") return assessImplementerBash(command, { env });
     if (agent === "reviewer" || agent === "plan-advisor") {
       return assessAllowlistedBash(command, loadAgentBashRules(agent));

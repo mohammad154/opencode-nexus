@@ -930,8 +930,8 @@ function resolveNextActionInternal(runState, opts = {}) {
             steps: isDirectFastPath(runState)
               ? [
                   "nexus run transition --to REVIEWING",
-                  "nexus review-package --scope task --json",
-                  "Review in this session and write the reviewer handoff (no child agent)",
+                  "Check edge cases and requirements in this session (no child agent or handoff JSON needed)",
+                  'nexus run transition --to FINAL_VERIFYING --json \'{"self_review":"..."}\'',
                 ]
               : [
                   "nexus run transition --to REVIEWING",
@@ -1019,14 +1019,14 @@ function resolveNextActionInternal(runState, opts = {}) {
           action: "direct_review",
           agent: null,
           skill: "nexus-orchestrating",
-          command: "nexus review-package --scope task --json",
+          command:
+            'nexus run transition --to FINAL_VERIFYING --json \'{"self_review":"Verified requirements and edge cases"}\'',
           instruction:
-            "Direct mode review is in-session. After a second check failure or HIGH/CRITICAL risk, review the change yourself in this session. Do not Task-dispatch a reviewer. Write the review handoff under .opencode/handoffs/, then continue.",
+            "Direct mode review is in-session. Verify your change against every acceptance criterion and edge case yourself (do not Task-dispatch a reviewer or write a reviewer handoff JSON), then transition directly to FINAL_VERIFYING.",
           steps: [
-            "nexus review-package --scope task --json",
-            "Review the sealed package yourself in this session (no child reviewer)",
-            "Write .opencode/handoffs/<id>-reviewer.json",
-            "If APPROVED: FINAL_VERIFYING; if REQUEST_CHANGES: fix yourself, then verify again",
+            "Check edge cases and every user requirement against your sealed change",
+            'If valid: nexus run transition --to FINAL_VERIFYING --json \'{"self_review":"..."}\' && nexus verify',
+            "If you need to edit more files: edit, re-seal/verify, then transition to FINAL_VERIFYING",
           ],
         };
       }

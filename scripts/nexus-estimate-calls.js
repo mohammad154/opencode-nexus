@@ -14,6 +14,12 @@ import { parsePlanMarkdown } from "./lib/plan-check.js";
 import { inferPlanningMode, normalizePlanningMode } from "./lib/planning.js";
 
 const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  console.log(
+    "Usage: nexus estimate [--tasks N] [--units N] [--planning-mode compact|standard|deep] [--plan path] [--fix-loops N] [--advisor]",
+  );
+  process.exit(0);
+}
 function flag(name, def = undefined) {
   const i = args.indexOf(name);
   if (i === -1) return def;

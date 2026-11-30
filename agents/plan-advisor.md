@@ -11,6 +11,25 @@ permission:
     "*": deny
   bash:
     "*": deny
+    "ls": allow
+    "ls *": allow
+    "cat *": allow
+    "head *": allow
+    "tail *": allow
+    "wc *": allow
+    "pwd": allow
+    "which *": allow
+    "file *": allow
+    "stat *": allow
+    "sort *": allow
+    "uniq *": allow
+    "jq *": allow
+    "find *": allow
+    "find *-delete*": deny
+    "find *-exec*": deny
+    "find *-ok*": deny
+    "find *-fprint*": deny
+    "find *-fls*": deny
     "git status*": allow
     "git diff*": allow
     "git log*": allow
@@ -18,6 +37,7 @@ permission:
     "git rev-parse*": allow
     "rg *": allow
     "grep *": allow
+    "python3 --version": allow
   task:
     "*": deny
 ---

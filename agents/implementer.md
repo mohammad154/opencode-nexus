@@ -78,8 +78,8 @@ Requirements:
 - Never claim a check passed without having executed it. Your reported checks
   are development evidence, not authorization: Nexus does not treat them as
   verification.
-- Use one planned evidence path per acceptance criterion. Do not repeat equivalent probes or replays after the required evidence already exists.
-- If a required criterion cannot be proven after the planned evidence path, stop and report `BLOCKED` with exact evidence instead of continuing exploratory tool calls.
+- Use one planned evidence path per acceptance criterion. Before writing the handoff, verify every constraint, boundary condition, numerical threshold, and exact output file/format from the user's request — not only your own unit tests.
+- Distinguish hard blockers from solvable engineering problems: only report `BLOCKED` for missing required user approval, missing external credentials/secrets, or an explicitly impossible/contradictory requirement. If an exact restoration or ideal baseline is unavailable on a data-recovery, numerical, or heuristic task, implement the best-effort solution that satisfies the observable constraints instead of stopping early.
 - Stay on the assigned feature branch / worktree; never commit to base.
 - In a **lane** (`nexus lane start`) you work in an isolated worktree at the
   parent tip and nothing else changes: same `allowed_files`, same evidence, same

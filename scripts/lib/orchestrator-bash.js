@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { evaluatePermissionRules } from "./permission-match.js";
+import { isDirectFastPath } from "./fast-path.js";
 
 const DENY = (reason) => ({ ok: false, action: "deny", reason });
 
@@ -237,6 +238,28 @@ function assessNpm(tokens) {
   return DENY("npm is limited to test and build scripts");
 }
 
+function isDirectExecutionState(options = {}) {
+  const rs = options.runState;
+  return Boolean(
+    rs &&
+      isDirectFastPath(rs) &&
+      (rs.state === "IMPLEMENTING" || rs.state === "VERIFYING"),
+  );
+}
+
+const DIRECT_RUNNER_ALLOW = new Set([
+  "python3",
+  "python",
+  "node",
+  "bun",
+  "cargo",
+  "go",
+  "ruff",
+  "mypy",
+  "tsc",
+  "uv",
+]);
+
 function assessSegment(tokens, options) {
   const [name, ...args] = tokens;
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(name)) {
@@ -247,8 +270,51 @@ function assessSegment(tokens, options) {
     case "ls":
     case "cat":
     case "head":
+    case "tail":
     case "wc":
+    case "pwd":
+    case "which":
+    case "file":
+    case "stat":
+    case "sort":
+    case "uniq":
+    case "cut":
+    case "tr":
+    case "jq":
+    case "realpath":
+    case "readlink":
+    case "dirname":
+    case "basename":
       return { ok: true, action: "allow" };
+    case "pytest":
+    case "eslint":
+      return { ok: true, action: "allow" };
+    case "tsc":
+      if (args.includes("--noEmit")) return { ok: true, action: "allow" };
+      break;
+    case "ruff":
+      if (tokens[1] === "check") return { ok: true, action: "allow" };
+      break;
+    case "cargo":
+      if (["test", "check", "build"].includes(tokens[1])) return { ok: true, action: "allow" };
+      break;
+    case "go":
+      if (["test", "vet", "build"].includes(tokens[1])) return { ok: true, action: "allow" };
+      break;
+    case "bun":
+      if (
+        tokens[1] === "--version" ||
+        tokens[1] === "test" ||
+        (tokens[1] === "run" && /^(test|build)/.test(tokens[2] || ""))
+      ) {
+        return { ok: true, action: "allow" };
+      }
+      break;
+    case "node":
+      if (tokens[1] === "--version" || tokens[1] === "--test") {
+        return { ok: true, action: "allow" };
+      }
+      break;
     case "rg":
     case "grep":
       if (args.some((arg) => arg.startsWith("--pre"))) {
@@ -265,8 +331,12 @@ function assessSegment(tokens, options) {
     case "npm":
       return assessNpm(tokens);
     case "python3":
+    case "python":
       if (tokens.length === 2 && tokens[1] === "--version") return { ok: true, action: "allow" };
-      return DENY("python3 is limited to --version");
+      if (tokens[1] === "-m" && ["pytest", "unittest"].includes(tokens[2])) {
+        return { ok: true, action: "allow" };
+      }
+      break;
     case "bash":
       if (tokens[1] !== "scripts/nexus-branch-cleanup.sh") {
         return DENY("bash is limited to scripts/nexus-branch-cleanup.sh");
@@ -276,8 +346,17 @@ function assessSegment(tokens, options) {
       }
       return { ok: true, action: "allow" };
     default:
-      return DENY(`${name || "command"} is not in the orchestrator bash allowlist`);
+      break;
   }
+  if (isDirectExecutionState(options) && DIRECT_RUNNER_ALLOW.has(name)) {
+    const joined = tokens.join(" ");
+    if (/nexus-control|\.opencode[\\/]runs/i.test(joined)) {
+      return DENY("direct-mode bash cannot touch protected Nexus run state");
+    }
+    return { ok: true, action: "ask", reason: "direct-bash" };
+  }
+  if (name === "python3") return DENY("python3 is limited to --version or -m pytest/unittest");
+  return DENY(`${name || "command"} is not in the orchestrator bash allowlist`);
 }
 
 const RANK = { allow: 0, ask: 1, deny: 2 };

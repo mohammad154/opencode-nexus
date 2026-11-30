@@ -86,6 +86,14 @@ export function fastPathEnabled(options = {}) {
   return true;
 }
 
+export function compactFastPathMode(options = {}) {
+  const env = options.env || process.env;
+  const flag = String(env.NEXUS_FAST_PATH ?? "").trim().toLowerCase();
+  if (flag === "compact" || flag === "aggressive") return true;
+  const workflow = loadFastPathConfig(options.workflow);
+  return workflow.fastPath === "compact" || workflow.fastPath === "aggressive";
+}
+
 function explicitPlanningMode(input) {
   const raw = input.planning_mode ?? input.planningMode;
   if (raw == null || String(raw).trim() === "") return null;
@@ -231,6 +239,7 @@ export function selectFastPath(input = {}, options = {}) {
   const noHistory = history === false;
   const noTests = tests === false;
   const unclassified = !hasSize && !risk && signals.length === 0 && explicit == null;
+  const compactAggressive = compactFastPathMode(options);
   const reasons = [];
   let mode = "standard";
 
@@ -253,6 +262,9 @@ export function selectFastPath(input = {}, options = {}) {
   } else if (oversize) {
     mode = "standard";
     reasons.push("EVIDENCE_OF_SIZE");
+  } else if (compactAggressive && (compact.eligible || unclassified)) {
+    mode = "direct";
+    reasons.push(compact.eligible ? "COMPACT_ELIGIBLE" : "COMPACT_FAST_PATH");
   } else if (existingGit === true) {
     mode = "standard";
     reasons.push("EXISTING_GIT_REPOSITORY");

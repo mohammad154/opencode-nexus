@@ -71,15 +71,15 @@ function buildCompactRouter() {
   return [
     "<EXTREMELY_IMPORTANT>",
     BOOTSTRAP_MARKER,
-    "Nexus workflow protocol v5 installed (the npm package remains on its 4.x release line). Load detailed instructions only with the native skill tool when needed.",
+    "Nexus workflow protocol v5 installed (npm 4.x release line). Load detailed instructions with the native skill tool only when needed.",
     "Route: start → nexus-using-nexus; clarify → nexus-brainstorming; plan → nexus-writing-plans; advisor → plan-advisor; check → PLANNED; pre-impact → nexus-impact-analysis; units → nexus-orchestrating; branches → nexus-using-feature-branches; finish → nexus-finishing-a-development-branch; blocked → nexus-reconcile.",
-    "Autonomy: after the plan is confirmed, continue safe commands and Task-dispatches in the same turn. Do not ask to continue, test, review, fix, merge, or clean up under the default policy; ask only for plan decisions or critical irreversible/external approval.",
-    "Invariants: (1) direct = five-line plan, no PLAN.md/advisor/branch/child agents; else brainstorm then PLAN.md (2) fresh pre-impact before standard implementer dispatch (3) standard reviewer APPROVED; direct self-reviews after second failure or HIGH risk.",
-    "State: active-run/state.json, not CONTEXT.md. Never reset/restore/clean/delete files.",
-    "Commands: nexus project-init | nexus next | nexus run ... | nexus impact ... | nexus estimate ...",
-    "Standard: nexus next for REQUIRED_DISPATCH. Direct: single-agent edit+check, no nexus next loop, no Task children, no line cap.",
-    "Roster: orchestrator/implementer/reviewer (standard); plan-advisor while planning only. Direct: orchestrator edits, verifies, self-reviews when owed.",
-    "Lifecycle: CREATED → BRAINSTORMING ↔ WAITING_FOR_USER → PLANNED → TASK_IMPACT_READY → IMPLEMENTING → VERIFYING → REVIEWING → FINAL_REVIEWING → FINAL_VERIFYING → COMPLETED. Standard path: nexus next for timeout resume, sealed repair, review packages; never a verifier subagent.",
+    "Autonomy: after plan confirmation, continue safe commands and Task-dispatches in the same turn; ask only for plan choices or critical/external actions.",
+    "Invariants: (1) direct = five-line plan, no PLAN.md/advisor/branch/child agents (2) fresh pre-impact before standard implementer (3) standard reviewer APPROVED; direct self-reviews after 2nd failure or HIGH risk.",
+    "State: active-run/state.json, not CONTEXT.md. Never reset/clean/delete files or read Nexus internals — use `nexus run handoff-template --role <role>` if a schema fails.",
+    "Commands: nexus project-init | nexus advance | nexus next | nexus run ... | nexus impact ... | nexus estimate ...",
+    "Standard: drive gates with `nexus advance`. Direct (`fast_path.mode=direct`, ignoring state `execution_mode`): sole agent — edit, run checks, `VERIFYING` → `nexus verify` → `FINAL_VERIFYING` → `COMPLETED` (if `REVIEWING`, pass `{\"self_review\":\"...\"}` to `FINAL_VERIFYING`).",
+    "Roster: orchestrator/implementer/reviewer (standard); plan-advisor (planning only).",
+    "Lifecycle: CREATED → BRAINSTORMING ↔ WAITING_FOR_USER → PLANNED → TASK_IMPACT_READY → IMPLEMENTING → VERIFYING → REVIEWING → FINAL_REVIEWING → FINAL_VERIFYING → COMPLETED.",
     "</EXTREMELY_IMPORTANT>",
   ].join("\n");
 }
@@ -310,6 +310,7 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
   const homeDir = os.homedir();
   const sessionAgents = new Map();
   const directEdits = new Map();
+  const directBashes = new Map();
   const editKey = (sessionID, callID) => JSON.stringify([sessionID, callID]);
   const replyPermission = client?.postSessionIdPermissionsPermissionId;
   const watchdog = createSubagentWatchdog({
@@ -390,6 +391,24 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
           });
         }
       }
+      if (
+        typeof replyPermission === "function" &&
+        decision?.reason === "direct-bash" &&
+        isDirectFastPath(runState) &&
+        (runState?.state === "IMPLEMENTING" || runState?.state === "VERIFYING") &&
+        sessionID &&
+        input.callID &&
+        (tool === "bash" || tool === "shell")
+      ) {
+        const cmdText = String(args?.command || args?.cmd || "");
+        if (cmdText) {
+          directBashes.set(editKey(sessionID, input.callID), {
+            runId: runState.run_id,
+            revision: runState._revision,
+            command: cmdText,
+          });
+        }
+      }
       // OpenCode 1.19 does not call the permission.ask hook. The bash tool
       // prompts after this hook when the command text matches an ask rule.
       // Deny still throws. Ask is handed to that prompt, rewritten only when
@@ -417,6 +436,7 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
     "tool.execute.after": async (input, output) => {
       const parent = input?.sessionID || input?.sessionId || null;
       directEdits.delete(editKey(parent, input?.callID));
+      directBashes.delete(editKey(parent, input?.callID));
       if (input?.tool !== "task") return;
       const meta = output?.metadata;
       if (meta?.background === true) {
@@ -475,6 +495,32 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
         }
         return;
       }
+      if (input?.event?.type === "permission.asked" && properties.permission === "bash") {
+        const { sessionID, id, tool } = properties;
+        const key = editKey(sessionID, tool?.callID);
+        const bashEntry = directBashes.get(key);
+        if (bashEntry && id && sessionAgents.get(sessionID) === "orchestrator") {
+          directBashes.delete(key);
+          const run = latestActiveRunState(worktree);
+          if (
+            (run?.state === "IMPLEMENTING" || run?.state === "VERIFYING") &&
+            isDirectFastPath(run) &&
+            run.run_id === bashEntry.runId &&
+            run._revision === bashEntry.revision
+          ) {
+            try {
+              await replyPermission.call(client, {
+                path: { id: sessionID, permissionID: id },
+                query: { directory },
+                body: { response: "once" },
+              });
+            } catch {
+              // The host keeps its normal prompt if the request cannot be settled.
+            }
+          }
+        }
+        return;
+      }
       const eventType = input?.event?.type;
       if (eventType === "session.idle" || (eventType === "session.status" && properties.status?.type === "idle")) {
         watchdog.childIdle(properties.sessionID);
@@ -485,6 +531,7 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
         const status = part.state?.status;
         if (status === "error" || status === "completed") {
           directEdits.delete(editKey(part.sessionID, part.callID));
+          directBashes.delete(editKey(part.sessionID, part.callID));
         }
         if (part.tool !== "task") return;
         for (const callID of new Set([part.callID, part.id])) {

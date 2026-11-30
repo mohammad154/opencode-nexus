@@ -993,6 +993,17 @@ function singleUnitReuseErrors(state, ctx, handoff, reviewPackage) {
   return errors;
 }
 
+function formatValidationErrors(errors = []) {
+  return errors
+    .map((e) => {
+      if (e && typeof e === "object") {
+        return e.path ? `${e.path}: ${e.message}` : String(e.message || e);
+      }
+      return String(e);
+    })
+    .join("; ");
+}
+
 function validateReviewerApproval(handoff, state, ctx, {
   expectedScope,
   label,
@@ -1005,7 +1016,7 @@ function validateReviewerApproval(handoff, state, ctx, {
   } = normalizeAndValidateHandoff("reviewer", handoff || {});
   if (!ok || data.verdict !== "APPROVED") {
     errors.push(
-      `${label} requires reviewer APPROVED: ${(he || []).map((e) => e.message).join("; ") || data?.verdict}`,
+      `${label} requires reviewer APPROVED: ${formatValidationErrors(he || []) || data?.verdict} (run: nexus run handoff-template --role reviewer)`,
     );
     return { ok: false, errors, data };
   }
@@ -1432,10 +1443,14 @@ export function canTransition(state, to, ctx = {}) {
   }
   if (from === "REVIEWING") {
     allowed.add("TASK_IMPACT_READY"); // REQUEST_CHANGES fix loop or next task
-    allowed.add("FINAL_REVIEWING"); // last task APPROVED → whole-branch review
-    // A single-unit task review may be reused for final verification only
-    // after the caller explicitly opts in; all evidence checks still apply.
-    if (finalReviewReuseRequested(ctx)) allowed.add("FINAL_VERIFYING");
+    if (!isDirectFastPath(state)) {
+      allowed.add("FINAL_REVIEWING"); // last task APPROVED → whole-branch review
+    }
+    // A single-unit task review may be reused for final verification when
+    // explicitly requested; direct mode always completes in-session without FINAL_REVIEWING.
+    if (finalReviewReuseRequested(ctx) || isDirectFastPath(state)) {
+      allowed.add("FINAL_VERIFYING");
+    }
   }
   if (from === "FINAL_REVIEWING") {
     allowed.add("FINAL_VERIFYING"); // final-scope APPROVED
@@ -1620,7 +1635,7 @@ export function canTransition(state, to, ctx = {}) {
         } = normalizeAndValidateHandoff("reviewer", reviewRaw);
         if (!ok) {
           errors.push(
-            `review handoff invalid: ${(he || []).map((e) => e.message).join("; ")}`,
+            `review handoff invalid: ${formatValidationErrors(he || [])} (run: nexus run handoff-template --role reviewer)`,
           );
         } else if (
           data.verdict !== "REQUEST_CHANGES" &&
@@ -1709,7 +1724,7 @@ export function canTransition(state, to, ctx = {}) {
         const bv = validateBlastReport(normalized);
         if (!bv.ok) {
           errors.push(
-            `impact report invalid: ${v.errors.map((e) => e.message).join("; ")}`,
+            `impact report invalid: ${formatValidationErrors(v.errors || [])}`,
           );
         }
       }
@@ -1829,7 +1844,7 @@ export function canTransition(state, to, ctx = {}) {
       const dv = validateDriftReport(drift);
       if (!dv.ok) {
         errors.push(
-          `drift report invalid: ${dv.errors.map((e) => e.message).join("; ")}`,
+          `drift report invalid: ${formatValidationErrors(dv.errors || [])}`,
         );
       } else if (!isPlanCommitAcceptable(drift)) {
         errors.push(`plan_commit not acceptable: drift ${drift.drift}`);
@@ -1874,7 +1889,10 @@ export function canTransition(state, to, ctx = {}) {
   }
 
   if (to === "VERIFYING") {
-    const raw = ctx.implementer_handoff || ctx.handoff;
+    const raw =
+      ctx.implementer_handoff ||
+      ctx.handoff ||
+      (from === "BLOCKED" ? state.last_implementer_handoff : null);
     if (isDirectFastPath(state)) {
       const seal = ctx.direct_seal;
       if (raw || !seal?.commit || !Array.isArray(seal.files)) {
@@ -1899,7 +1917,7 @@ export function canTransition(state, to, ctx = {}) {
       } = normalizeAndValidateHandoff("implementer", raw);
       if (!ok) {
         errors.push(
-          `implementer handoff invalid: ${he.map((e) => e.message).join("; ")}`,
+          `implementer handoff invalid: ${formatValidationErrors(he || [])} (run: nexus run handoff-template --role implementer)`,
         );
       } else if (!["DONE", "DONE_WITH_CONCERNS"].includes(data.status)) {
         errors.push(`implementer status must be DONE*, got ${data.status}`);
@@ -1918,7 +1936,7 @@ export function canTransition(state, to, ctx = {}) {
         });
         if (!scopeLock.ok) {
           errors.push(
-            `scope lock check failed: ${scopeLock.code} (extras: ${(scopeLock.extras || []).join(", ")}) — ${scopeLock.message}`,
+            `scope lock check failed: ${scopeLock.code} (extras: ${(scopeLock.extras || []).join(", ")}) — ${scopeLock.message}. Fix: expand allowed_files in PLAN.md + re-run 'nexus impact --json' + 'nexus run transition --to TASK_IMPACT_READY', or add generated/ignored globs to .opencode/config/scope-policy.json`,
           );
         }
       }
@@ -1965,8 +1983,25 @@ export function canTransition(state, to, ctx = {}) {
 
   if (to === "FINAL_VERIFYING") {
     const skipReview = maySkipTaskReview(state, from, ctx);
+    const directSelfReview =
+      from === "REVIEWING" &&
+      isDirectFastPath(state) &&
+      !ctx.review_handoff &&
+      !ctx.unified_handoff &&
+      !finalReviewReuseRequested(ctx);
     if (skipReview) {
       assertCompletedVerification(state, ctx, errors, { phase: "TASK" });
+    } else if (directSelfReview) {
+      assertCompletedVerification(state, ctx, errors, { phase: "TASK" });
+      errors.push(...reviewerWorkspaceMutationErrors(ctx.worktree));
+      const summary = String(
+        ctx.self_review || ctx.direct_review_summary || ctx.summary || ctx.notes || "",
+      ).trim();
+      if (!summary) {
+        errors.push(
+          'direct self-review requires a brief summary: pass --json \'{"self_review":"..."}\'',
+        );
+      }
     } else {
     const reuse = from === "REVIEWING" && finalReviewReuseRequested(ctx);
     if (!reuse && from !== "FINAL_REVIEWING" && from !== "BLOCKED") {
@@ -2306,16 +2341,17 @@ function assertAgentCallBudget(state, to, ctx = {}) {
  * Validate the implementer contract before any VERIFYING provider is run.
  * This prevents malformed handoffs from triggering tests or post-impact work.
  */
-export function preflightImplementerHandoff(ctx = {}) {
-  const raw = ctx.implementer_handoff || ctx.handoff;
+export function preflightImplementerHandoff(ctx = {}, state = null) {
+  const raw =
+    ctx.implementer_handoff ||
+    ctx.handoff ||
+    (state?.state === "BLOCKED" ? state.last_implementer_handoff : null);
   if (!raw) return ["VERIFYING requires implementer handoff"];
   const normalized = normalizeAndValidateHandoff("implementer", raw);
   const errors = normalized.ok
     ? []
     : [
-        `implementer handoff invalid: ${(normalized.errors || [])
-          .map((error) => error.message)
-          .join("; ")}`,
+        `implementer handoff invalid: ${formatValidationErrors(normalized.errors || [])} (run: nexus run handoff-template --role implementer)`,
       ];
   if (
     normalized.ok &&
@@ -2341,7 +2377,7 @@ export function transition(state, to, evidence = {}, providers = null) {
     to === "VERIFYING" &&
     !(isDirectFastPath(state) && !ctx.implementer_handoff && !ctx.handoff)
   ) {
-    const preflightErrors = preflightImplementerHandoff(ctx);
+    const preflightErrors = preflightImplementerHandoff(ctx, state);
     if (preflightErrors.length) {
       return {
         ok: false,
@@ -2687,6 +2723,12 @@ export function transition(state, to, evidence = {}, providers = null) {
       next.task_history = history;
     }
     if (ctx.review_package) next.review_package = ctx.review_package;
+    if (state.state === "REVIEWING" && isDirectFastPath(state)) {
+      const summary = String(
+        ctx.self_review || ctx.direct_review_summary || ctx.summary || ctx.notes || "",
+      ).trim();
+      if (summary) next.direct_self_review = summary;
+    }
   }
   if (to === "FINAL_VERIFYING") {
     if (ctx.unified_handoff || ctx.review_handoff) {
@@ -2700,6 +2742,12 @@ export function transition(state, to, evidence = {}, providers = null) {
       }
     }
     if (ctx.review_package) next.review_package = ctx.review_package;
+    if (state.state === "REVIEWING" && isDirectFastPath(state)) {
+      const summary = String(
+        ctx.self_review || ctx.direct_review_summary || ctx.summary || ctx.notes || "",
+      ).trim();
+      if (summary) next.direct_self_review = summary;
+    }
     if (state.state === "REVIEWING" && finalReviewReuseRequested(ctx)) {
       next.final_review_reused = true;
       next.last_final_review_handoff = next.last_review_handoff;
@@ -2739,7 +2787,10 @@ export function transition(state, to, evidence = {}, providers = null) {
     };
   }
   if (to === "VERIFYING") {
-    const raw = ctx.implementer_handoff || ctx.handoff;
+    const raw =
+      ctx.implementer_handoff ||
+      ctx.handoff ||
+      (from === "BLOCKED" ? state.last_implementer_handoff : null);
     if (raw) {
       const { data } = normalizeAndValidateHandoff("implementer", raw);
       next.last_implementer_handoff = data;

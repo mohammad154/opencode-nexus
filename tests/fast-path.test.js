@@ -204,3 +204,24 @@ test("HIGH risk in direct mode does not skip the reviewer", () => {
   assert.equal(result.ok, false);
   assert.match(result.errors.join(" "), /illegal transition/);
 });
+
+test("NEXUS_FAST_PATH=compact allows direct mode for compact work on a git repo while respecting safety boundaries", () => {
+  const compact = selectFastPath(
+    {
+      files_changed: 2,
+      estimated_lines: 40,
+      risk: "LOW",
+      cohesive_unit: true,
+      known_pattern: true,
+    },
+    { workspace: withHistory, env: { NEXUS_FAST_PATH: "compact" } },
+  );
+  assert.equal(compact.mode, "direct");
+
+  const unsafe = selectFastPath(
+    { security_boundary: true, files_changed: 1, estimated_lines: 10 },
+    { workspace: withHistory, env: { NEXUS_FAST_PATH: "compact" } },
+  );
+  assert.equal(unsafe.mode, "standard");
+  assert.ok(unsafe.reasons.includes("ESCALATE_SIGNAL"));
+});

@@ -226,3 +226,44 @@ test("second check failure still requires review, first does not", () => {
   state = noteDirectVerification(state, { failed: true });
   assert.equal(directReviewRequired(state), true);
 });
+
+test("direct REVIEWING transitions straight to FINAL_VERIFYING with self_review and skips FINAL_REVIEWING", async () => {
+  const { transition } = await import("../scripts/lib/state-machine.js");
+  const { sealProviderArtifact } = await import("../scripts/lib/artifact-seal.js");
+  const { spawnSync } = await import("node:child_process");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-direct-self-review-"));
+  try {
+    spawnSync("git", ["init", "--quiet"], { cwd: root });
+    spawnSync("git", ["config", "user.name", "Nexus Test"], { cwd: root });
+    spawnSync("git", ["config", "user.email", "nexus@example.test"], { cwd: root });
+    fs.writeFileSync(path.join(root, "app.js"), "export const x = 1;\n");
+    spawnSync("git", ["add", "app.js"], { cwd: root });
+    spawnSync("git", ["commit", "-qm", "init"], { cwd: root });
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+    const state = {
+      ...directState,
+      state: "REVIEWING",
+      head_commit: head,
+      implementer_commit: head,
+      require_post_impact: true,
+      verification_status: "PASSED",
+      verification: { status: "PASSED", phase: "TASK", worktree_head: head },
+      provider_verification: sealProviderArtifact({ ok: true, status: "PASSED" }, head),
+      post_impact: sealProviderArtifact({ ok: true, risk: "HIGH" }, head),
+      fast_path: { ...directState.fast_path, check_failures: 2 },
+    };
+    const missing = transition(state, "FINAL_VERIFYING", { worktree: root });
+    assert.equal(missing.ok, false);
+    assert.match(missing.errors.join("\n"), /self_review/);
+
+    const ok = transition(state, "FINAL_VERIFYING", {
+      worktree: root,
+      self_review: "Verified all edge cases and output schema.",
+    });
+    assert.equal(ok.ok, true, JSON.stringify(ok.errors));
+    assert.equal(ok.state.state, "FINAL_VERIFYING");
+    assert.equal(ok.state.direct_self_review, "Verified all edge cases and output schema.");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -27,7 +27,12 @@ function parseArgs(argv) {
   return flags;
 }
 
-const flags = parseArgs(process.argv.slice(2));
+const rawArgs = process.argv.slice(2);
+if (rawArgs.includes("--help") || rawArgs.includes("-h")) {
+  console.log("Usage: nexus project-profile [--json] [--refresh] [--no-write]");
+  process.exit(0);
+}
+const flags = parseArgs(rawArgs);
 const result = resolveProjectProfile(process.env.NEXUS_WORKTREE || process.cwd(), {
   refresh: flags.refresh === true || flags.refresh === "true",
   write: flags.write === "false" || flags["no-write"] === true ? false : true,

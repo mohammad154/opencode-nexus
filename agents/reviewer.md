@@ -16,6 +16,25 @@ permission:
     "../**": deny
   bash:
     "*": deny
+    "ls": allow
+    "ls *": allow
+    "cat *": allow
+    "head *": allow
+    "tail *": allow
+    "wc *": allow
+    "pwd": allow
+    "which *": allow
+    "file *": allow
+    "stat *": allow
+    "sort *": allow
+    "uniq *": allow
+    "jq *": allow
+    "find *": allow
+    "find *-delete*": deny
+    "find *-exec*": deny
+    "find *-ok*": deny
+    "find *-fprint*": deny
+    "find *-fls*": deny
     "git status*": allow
     "git diff*": allow
     "git log*": allow
@@ -25,6 +44,20 @@ permission:
     "grep *": allow
     "npm test*": allow
     "npm run test*": allow
+    "pytest*": allow
+    "python3 --version": allow
+    "python3 -m pytest*": allow
+    "python3 -m unittest*": allow
+    "bun --version": allow
+    "bun test*": allow
+    "bun run test*": allow
+    "cargo test*": allow
+    "cargo check*": allow
+    "go test*": allow
+    "go vet*": allow
+    "node --test*": allow
+    "tsc --noEmit*": allow
+    "ruff check*": allow
   task:
     "*": deny
 ---
@@ -85,11 +118,11 @@ than what is quoted.
 
 Review checklist (all required):
 
-1. **Acceptance / spec** — in task scope, assess each current-unit criterion. In final scope, validate the package's bound previous task approvals; use their evidence for unchanged unit-specific criteria and reassess criteria whose owning code changed or whose integration reveals a defect.
-2. **Correctness** — edge cases, error paths, wrong defaults, async mistakes.
+1. **Acceptance / spec** — in task scope, assess each current-unit criterion AND cross-check every numeric threshold, edge case, and exact output path/schema from the original user request (never rely solely on tests written by the implementer). In final scope, validate the package's bound previous task approvals; use their evidence for unchanged unit-specific criteria and reassess criteria whose owning code changed or whose integration reveals a defect.
+2. **Correctness** — edge cases, off-by-one/boundary conditions, error paths, wrong defaults, async mistakes.
 3. **Code quality / scope** — unnecessary breadth beyond the spec.
 4. **Regression / impact** — callers/contracts from post-impact; flag scope creep.
-5. **Test quality** — do tests exercise production behavior, or only mirrors/mocks/helpers?
+5. **Test quality** — do tests exercise real production behavior and spec edge cases, or only mirrors/mocks/happy-path helpers? Run focused read-only probes (`pytest`, `python3 -m pytest/unittest`, `bun test`, `cargo test`, `go test`, `node --test`, `ls`, `cat`, `head`, `tail`, `jq`) whenever a requirement or boundary case is not proven by sealed evidence.
 
 For multi-unit final scope, inspect the whole-branch diff and cross-unit
 integration, with focused attention on changes since prior approvals. The
