@@ -1151,6 +1151,7 @@ function reusableStateImpact(state, identity, ctx = {}, head = null) {
   if (!prior || typeof prior !== "object") return null;
   if (!verifySealedArtifact(prior)) return null;
   if (prior.ok === false) return null;
+  if (prior.impact_analyzer_version && typeof prior.index_stats?.complete !== "boolean") return null;
   if (prior.impact_identity !== identity) return null;
   if (!head || prior.worktree_head !== head) return null;
   // Optimization may reduce computation, never required evidence: an UNKNOWN or

@@ -5,12 +5,13 @@ import fs from "fs";
 import path from "path";
 import { DEFAULT_IGNORE_PATTERNS, isIgnoredPath, loadScopePolicy } from "../path-filter.js";
 
-function isTestPath(p) {
+export function isTestPath(p) {
   const n = p.replace(/\\/g, "/");
   return (
     /(^|\/)tests?\//.test(n) ||
     /(^|\/)__tests__\//.test(n) ||
-    /\.(test|spec)\.[cm]?[jt]sx?$/.test(n)
+    /\.(test|spec)\.[cm]?[jt]sx?$/.test(n) ||
+    /(^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:go|py))$/.test(n)
   );
 }
 

@@ -393,3 +393,16 @@ test("discoverVerification filters steps based on risk ladder", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+test("a lint pass cannot satisfy a required full suite", (t) => {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-required-suite-"));
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(worktree, "app.js"), "const n = 1;\n");
+  fs.writeFileSync(path.join(worktree, "package.json"), JSON.stringify({
+    scripts: { lint: "node --check app.js" },
+  }));
+  const result = createVerificationProvider().run({ worktree, risk: "HIGH" });
+  assert.equal(result.plan.ladder.require_full, true);
+  assert.ok(result.results.some((step) => step.id === "lint" && step.pass));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "REQUIRED_FULL_SUITE_UNAVAILABLE");
+});

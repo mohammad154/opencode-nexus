@@ -286,6 +286,13 @@ function discoverPlan(provider, worktree, postImpact, state) {
     worktree,
     related_tests: relatedTests,
     policy,
+    confidence: postImpact?.confidence ?? undefined,
+    analysis_complete: postImpact?.analysis_complete,
+    require_full: state.require_full === true || postImpact?.require_full === true,
+    force_full_tests: state.force_full_tests === true,
+    public_contract: state.public_contract === true,
+    scope_escalated: state.scope_escalated === true,
+    baseline_required: state.baseline_required === true,
     ...(risk ? { risk, risk_tier: risk } : {}),
   };
   const plan = provider.discover(options);
@@ -470,6 +477,8 @@ function canReuseArtifact(artifact, {
     digestMatches &&
     artifact.post_impact?.worktree_head === head &&
     artifact.post_impact?.ok !== false &&
+    (!artifact.post_impact?.impact_analyzer_version ||
+      typeof artifact.post_impact?.index_stats?.complete === "boolean") &&
     verifySealedArtifact(artifact.post_impact)
   );
 }
@@ -710,6 +719,7 @@ function runVerificationLifecycleUnlocked({
     reusable &&
     verifySealedArtifact(artifact.tdd_evidence) &&
     artifact.tdd_evidence.ok === true &&
+    artifact.tdd_evidence.red?.assertion_failed === true &&
     artifact.tdd_evidence.worktree_head === head;
   // Measure the source state before the red/green runs. Green evidence may only
   // stand in for a provider step when the workspace is unchanged across TDD, so
@@ -763,7 +773,8 @@ function runVerificationLifecycleUnlocked({
         result: artifact.steps.find((step) => step.id === "tdd"),
       });
       if (!tddEvidence?.ok) {
-        return fail(timedOut ? "TDD_TIMED_OUT" : "TDD_FAILED", "TDD verification did not pass", timedOut ? "TIMED_OUT" : "FAILED");
+        return fail(timedOut ? "TDD_TIMED_OUT" : tddEvidence?.code || "TDD_FAILED",
+          tddEvidence?.error || "TDD verification did not pass", timedOut ? "TIMED_OUT" : "FAILED");
       }
     }
     currentState = persistState(root, currentState, currentState.verification, {
@@ -853,7 +864,7 @@ function runVerificationLifecycleUnlocked({
   if (providerRun?.code === "VERIFICATION_UNAVAILABLE" && providerRun?.timed_out !== true) {
     noChecks = noAutomatedCheckEvidence(root, currentState, { head });
     ok = noChecks.ok === true;
-  } else if (baseline && provider.compare) {
+  } else if (baseline && provider.compare && providerRun?.code !== "REQUIRED_FULL_SUITE_UNAVAILABLE") {
     baselineComparison = provider.compare(baseline, providerRun);
     if (baselineComparison.ok !== true) {
       ok = false;
@@ -923,6 +934,9 @@ function runVerificationLifecycleUnlocked({
   }
   if (!ok) {
     if (noChecks?.eligible) return fail(noChecks.code, noChecks.message);
+    if (providerRun?.code === "REQUIRED_FULL_SUITE_UNAVAILABLE") {
+      return fail(providerRun.code, "verification requires a full test suite but no full-suite command ran");
+    }
     if (providerRun?.code === "VERIFICATION_UNAVAILABLE") {
       const reason = noChecks ? `: ${noChecks.message}` : "";
       return fail(providerRun.code, `zero executable verification checks${reason}`);

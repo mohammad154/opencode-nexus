@@ -288,7 +288,7 @@ export function resolveLadderLevels(steps, options = {}) {
   const forcing = fullSuiteForcingReasons({
     ...options,
     risk: risk || options.risk,
-    require_full: ladder.require_full === true || options.force_full_tests === true,
+    require_full: ladder.require_full === true || options.require_full === true,
   });
   const hasTargetedEvidence = (Array.isArray(steps) ? steps : []).some(
     (candidate) => isRelatedTestStep(candidate) && isExecutableStep(candidate),
@@ -317,7 +317,8 @@ export function resolveLadderLevels(steps, options = {}) {
  * deliberately not repeated, rather than silently lost.
  */
 export function applyLadder(steps, options = {}) {
-  const risk = options.risk || options.risk_tier;
+  const risk = options.risk || options.risk_tier ||
+    (options.require_full === true || options.force_full_tests === true ? "UNKNOWN" : null);
   if (!risk) {
     return {
       steps,
@@ -468,24 +469,9 @@ export function discoverVerification(worktree, options = {}) {
     ]);
   }
 
-  return {
-    ecosystem: "generic",
-    steps: [
-      step("noop", "true", [], "generic", { status: "UNAVAILABLE" }),
-    ],
-    ladder: {
-      risk: null,
-      levels: null,
-      require_full: null,
-      forcing_reasons: [],
-      fallback_reasons: [],
-      targeted_evidence: null,
-      skipped_full_tests: false,
-    },
-    related_tests: relatedResolution.targets,
-    ignored_targets: relatedResolution.ignored,
-    policy_digest: policy.policy_digest || null,
-  };
+  return finish("generic", [
+    step("noop", "true", [], "generic", { status: "UNAVAILABLE" }),
+  ]);
 }
 
 export { hasCmd };
