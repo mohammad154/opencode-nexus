@@ -67,6 +67,10 @@ const EDIT_TOOLS = new Set([
   "strreplace",
 ]);
 
+export function isGuardedTool(tool) {
+  return EDIT_TOOLS.has(tool) || ["bash", "shell", "task", "call_omo_agent"].includes(tool);
+}
+
 const IMPLEMENTER_PROTECTED = [
   ".opencode/runs",
   ".opencode/config",

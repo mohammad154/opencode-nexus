@@ -60,7 +60,7 @@ test("the Nexus agents and idle sessions are not affected by the unknown-agent g
 
 test("the plugin wires the unknown-agent guard before the Nexus edit rules", () => {
   const source = fs.readFileSync(path.join(repoRoot, ".opencode", "plugins", "nexus.js"), "utf8");
-  assert.match(source, /assessUnknownAgentEdit\(\{ agent, tool: editToolName\(input\), runState \}\)/);
+  assert.match(source, /assessUnknownAgentEdit\(\{ agent, tool, runState \}\)/);
   assert.match(source, /if \(assessUnknownAgentEdit\(\{ agent, tool: kind, runState \}\)\) \{\s*output\.status = "deny";/);
 });
 

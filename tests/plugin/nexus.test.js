@@ -5,7 +5,7 @@ import os from "os";
 import path from "path";
 import { NexusPlugin } from "../../.opencode/plugins/nexus.js";
 import { buildRunGateReminder } from "../../scripts/lib/run-gate.js";
-import { createEmptyRunState, writeRunState } from "../../scripts/lib/migrate-artifacts.js";
+import { createEmptyRunState, latestActiveRunState, writeRunState } from "../../scripts/lib/migrate-artifacts.js";
 import { readSubagentTimeouts } from "../../scripts/lib/subagent-budget.js";
 
 function tempDir(prefix) {
@@ -41,6 +41,12 @@ test("plugin injects V5 compact router and keeps automatic skill routing", async
   const config = {};
   await plugin.config(config);
   assert.ok(config.skills.paths.some((entry) => path.basename(entry) === "skills"));
+  const shorthand = { permission: { external_directory: "ask" } };
+  await plugin.config(shorthand);
+  assert.equal(shorthand.permission.external_directory["*"], "ask");
+  const global = { permission: "deny" };
+  await plugin.config(global);
+  assert.equal(global.permission["*"], "deny");
 
   const output = {
     messages: [
@@ -398,6 +404,7 @@ test("switching away from orchestrator removes only Nexus-owned sections", async
     info: { role: "user", agent: "Build", sessionID: "switch-session" },
     parts: [
       { type: "text", text: "I wrote NEXUS_ROUTER_V5 as ordinary text." },
+      { type: "text", text: "NEXUS_ROUTER_V5\nPlease explain this marker." },
     ],
   });
   await plugin["experimental.chat.messages.transform"]({}, output);
@@ -408,6 +415,7 @@ test("switching away from orchestrator removes only Nexus-owned sections", async
     afterBuild.some((part) => part.text === "I wrote NEXUS_ROUTER_V5 as ordinary text."),
     true,
   );
+  assert.ok(afterBuild.some((part) => part.text === "NEXUS_ROUTER_V5\nPlease explain this marker."));
 
   output.messages.push({
     info: { role: "user", agent: "orchestrator", sessionID: "switch-session" },
@@ -416,6 +424,31 @@ test("switching away from orchestrator removes only Nexus-owned sections", async
   await plugin["experimental.chat.messages.transform"]({}, output);
   const resumed = output.messages.at(-1).parts.map((part) => part.text || "").join("\n");
   assert.match(resumed, /NEXUS_ROUTER_V5/);
+});
+
+test("read tools skip run-state lookup and fallback reads each run once", async (t) => {
+  const worktree = tempDir("nexus-archived-runs-");
+  t.after(() => fs.rmSync(worktree, { recursive: true, force: true }));
+  const plugin = await NexusPlugin({ worktree });
+  writeRunState(worktree, createEmptyRunState("old", { state: "COMPLETED" }));
+  writeRunState(worktree, createEmptyRunState("current"));
+  fs.unlinkSync(path.join(worktree, ".opencode", "active-run"));
+
+  const stateReads = [];
+  const read = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (typeof file === "string" && file.endsWith(path.sep + "state.json")) {
+      stateReads.push(path.basename(path.dirname(file)));
+    }
+    return read(file, ...args);
+  });
+  await plugin["tool.execute.before"](
+    { tool: "read", sessionID: "ordinary-session", agent: "build" },
+    { args: { filePath: "app.js" } },
+  );
+  assert.deepEqual(stateReads, []);
+  assert.equal(latestActiveRunState(worktree)?.run_id, "current");
+  assert.deepEqual(stateReads.sort(), ["current", "old"]);
 });
 
 test("implementer blocks destructive git cleanup of user work", () => {

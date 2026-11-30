@@ -177,6 +177,10 @@ TMP="$(mktemp)"
 # Defaults fill missing keys; existing user model/variant values win. Modes are
 # forced below so custom models cannot accidentally reappear as primary agents.
 if ! jq --arg p "$PLUGIN_SPEC" --arg name "$PKG_NAME" --arg legacy "$LEGACY_GIT_SPEC" --arg plan_model "${NEXUS_PLAN_ADVISOR_MODEL:-}" --argjson local_plugin_override "$LOCAL_PLUGIN_OVERRIDE" --argjson m "$MJ" --argjson planning "$PLANNING_JSON" --argjson prune "$PRUNE_JSON" '
+  def permission_rules:
+    if type == "string" then { "*": . }
+    elif type == "object" then .
+    else {} end;
   .plugin = (
     ((.plugin // []) | map(select(
       . != $legacy
@@ -200,9 +204,9 @@ if ! jq --arg p "$PLUGIN_SPEC" --arg name "$PKG_NAME" --arg legacy "$LEGACY_GIT_
       .agent["plan-advisor"].mode = "subagent"
       | del(.agent["plan-advisor"].planning_only)
     else . end
-  | .permission = (.permission // {})
+  | .permission |= permission_rules
   | .permission.external_directory = (
-      (.permission.external_directory // {})
+      (.permission.external_directory | permission_rules)
       + {
           "**/@mohammad154/opencode-nexus/**": "allow",
           "**/@mohammad154/opencode-nexus/schemas/*": "allow",

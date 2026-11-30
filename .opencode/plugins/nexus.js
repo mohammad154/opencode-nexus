@@ -14,6 +14,7 @@ import {
   assessUnknownAgentEdit,
   collectEditTargets,
   editToolName,
+  isGuardedTool,
 } from "../../scripts/lib/orchestrator-edit.js";
 import { normalizeAllowedFiles, outOfScopePaths } from "../../scripts/lib/direct-scope.js";
 import {
@@ -52,13 +53,7 @@ function readInstalledModels() {
 
 const BOOTSTRAP_MARKER = "NEXUS_ROUTER_V5";
 const GATE_MARKER = "NEXUS_DELEGATION_GATE";
-const PRIOR_BOOTSTRAP_MARKERS = [
-  "NEXUS_BOOTSTRAP_V1",
-  "NEXUS_BOOTSTRAP_V2",
-  "NEXUS_BOOTSTRAP_V3",
-  "NEXUS_ROUTER_V3",
-  BOOTSTRAP_MARKER,
-];
+const nexusParts = new WeakMap();
 const KNOWLEDGE_RELEVANT_STATES = new Set([
   "BRAINSTORMING",
   "WAITING_FOR_USER",
@@ -287,33 +282,10 @@ function resolveCompactionAgent(input, sessionAgents) {
   return direct !== null ? direct : (remembered ?? null);
 }
 
-function partHasMarker(part, marker) {
-  return (
-    part?.type === "text" &&
-    typeof part.text === "string" &&
-    part.text.includes(marker)
-  );
-}
-
-function isNexusOwnedPart(part) {
-  if (part?.type !== "text" || typeof part.text !== "string") return false;
-  const text = part.text.trimStart();
-  const wrapped = (
-    text.startsWith("<EXTREMELY_IMPORTANT>") &&
-    [GATE_MARKER, ...PRIOR_BOOTSTRAP_MARKERS].some((marker) =>
-      text.includes(marker),
-    )
-  );
-  const explicitMarker = [GATE_MARKER, ...PRIOR_BOOTSTRAP_MARKERS].some(
-    (marker) => text === marker || text.startsWith(`${marker}\n`),
-  );
-  return wrapped || explicitMarker;
-}
-
 function sanitizeNexusParts(messages) {
   for (const message of messages || []) {
     if (!Array.isArray(message?.parts)) continue;
-    message.parts = message.parts.filter((part) => !isNexusOwnedPart(part));
+    message.parts = message.parts.filter((part) => !nexusParts.has(part));
   }
 }
 
@@ -323,20 +295,13 @@ function injectTextPart(
   { marker, replace = false, position = "start" } = {},
 ) {
   if (!message.parts) message.parts = [];
-  if (replace) {
-    const idx = message.parts.findIndex(
-      (p) => isNexusOwnedPart(p) && partHasMarker(p, marker),
-    );
-    if (idx >= 0) {
-      message.parts[idx] = { ...message.parts[idx], type: "text", text };
-      return;
-    }
+  const existing = message.parts.find((part) => nexusParts.get(part) === marker);
+  if (existing) {
+    if (replace) existing.text = text;
+    return;
   }
-  const already = message.parts.some(
-    (p) => isNexusOwnedPart(p) && partHasMarker(p, marker),
-  );
-  if (already) return;
   const part = { type: "text", text };
+  nexusParts.set(part, marker);
   if (position === "end") message.parts.push(part);
   else message.parts.unshift(part);
 }
@@ -368,8 +333,10 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
       }
       config.nexus = config.nexus || {};
       config.nexus.configDir = configDir;
-      config.permission = config.permission || {};
-      const external = config.permission.external_directory || {};
+      config.permission = typeof config.permission === "string"
+        ? { "*": config.permission } : config.permission || {};
+      const currentExternal = config.permission.external_directory;
+      const external = typeof currentExternal === "string" ? { "*": currentExternal } : currentExternal || {};
       const packageGlob = "**/@mohammad154/opencode-nexus/**";
       if (!external[packageGlob]) external[packageGlob] = "allow";
       const schemaGlob = "**/@mohammad154/opencode-nexus/schemas/*";
@@ -385,10 +352,10 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
       const tool = editToolName(input);
       const args = output?.args || input?.args || {};
       if (sessionID && agent) sessionAgents.set(sessionID, agent);
-      if (!worktree) return;
+      if (!worktree || !isGuardedTool(tool)) return;
       const runState = latestActiveRunState(worktree);
       const decision =
-        assessUnknownAgentEdit({ agent, tool: editToolName(input), runState }) ||
+        assessUnknownAgentEdit({ agent, tool, runState }) ||
         assessToolEdit({
           agent,
           worktree,
@@ -559,10 +526,7 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
       const sessionHasBootstrap = output.messages.some(
         (message) =>
           Array.isArray(message?.parts) &&
-          message.parts.some(
-            (p) => isNexusOwnedPart(p) &&
-              PRIOR_BOOTSTRAP_MARKERS.some((m) => partHasMarker(p, m)),
-          ),
+          message.parts.some((part) => nexusParts.get(part) === BOOTSTRAP_MARKER),
       );
 
       if (bootstrap && !sessionHasBootstrap) {

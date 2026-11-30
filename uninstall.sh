@@ -321,6 +321,10 @@ clean_opencode_config() {
         )
       else . end
     | if original_nested_object("permission"; "external_directory") then .
+      elif original_object("permission")
+        and (($original[0].permission.external_directory? | type) == "string")
+        and (.permission.external_directory == { "*": $original[0].permission.external_directory }) then
+          .permission.external_directory = $original[0].permission.external_directory
       elif (((.permission? | type) == "object")
         and ((.permission.external_directory? | type) == "object")
         and ((.permission.external_directory | length) == 0)) then
@@ -354,7 +358,10 @@ clean_opencode_config() {
         and ((.permission.skill | length) == 0)) then
           .permission |= del(.skill)
       else . end
-    | if original_has_top("permission") then .
+    | if original_has_top("permission") and (($original[0].permission | type) == "string")
+        and (.permission == { "*": $original[0].permission }) then
+          .permission = $original[0].permission
+      elif original_has_top("permission") then .
       elif (((.permission? | type) == "object") and ((.permission | length) == 0)) then del(.permission)
       else . end
   '

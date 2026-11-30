@@ -126,6 +126,11 @@ These rules govern the skill tool. They do not change shell permissions. An
 agent that can already run arbitrary shell commands can still invoke the
 `nexus` CLI directly; blocking that requires a separate shell policy.
 
+Nexus assumes the OpenCode OS user and the project code it runs are trusted.
+Shell tools and project checks run with that user's filesystem permissions,
+including access to Nexus records outside the worktree. Use OS-level isolation
+when running untrusted project code.
+
 ---
 
 ## Quick start

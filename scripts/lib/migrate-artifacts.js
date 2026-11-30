@@ -693,38 +693,28 @@ export function inferRunFromContext(worktree) {
   });
 }
 
-export function listRunIds(worktree) {
+function* runStateCandidates(worktree, skipId = null) {
   const dir = runsDir(worktree);
   const boundary = validateContainedPath(worktree, dir, {
     allowMissing: true,
     rejectSymlinks: true,
   });
-  if (!boundary.ok || !fs.existsSync(dir)) return [];
+  if (!boundary.ok || !boundary.exists) return;
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
-    return [];
+    return;
   }
-  return entries
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name)
-    .filter((id) => {
-      try {
-        assertValidRunId(id);
-        const statePath = runStatePath(worktree, id);
-        if (!fs.lstatSync(statePath).isFile()) return false;
-        // A valid-looking directory is not reusable state until its JSON has
-        // an unambiguous identity and known state. Full schema validation is
-        // intentionally left to readRunState: plugin compaction also needs a
-        // small, legacy-compatible summary shape.
-        const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-        return isUsableRunStateObject(state, id);
-      } catch {
-        // Malformed, invalid, or symlinked run entries are not safely reusable.
-        return false;
-      }
-    });
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === skipId) continue;
+    const state = readRunStateJsonQuiet(worktree, entry.name);
+    if (state) yield state;
+  }
+}
+
+export function listRunIds(worktree) {
+  return Array.from(runStateCandidates(worktree), (state) => state.run_id);
 }
 
 export function latestRunState(worktree) {
@@ -786,7 +776,7 @@ function recencyMs(state) {
 function readRunStateJsonQuiet(worktree, id) {
   try {
     const p = runStatePath(worktree, id);
-    if (!fs.existsSync(p)) return null;
+    if (!fs.lstatSync(p).isFile()) return null;
     const data = JSON.parse(fs.readFileSync(p, "utf8"));
     return isUsableRunStateObject(data, id) ? data : null;
   } catch {
@@ -797,6 +787,7 @@ function readRunStateJsonQuiet(worktree, id) {
 /** Newest non-terminal run, honoring `.opencode/active-run` when it is still live. */
 export function latestActiveRunState(worktree) {
   const pointer = activeRunPointerPath(worktree);
+  let terminalPointerId = null;
   const pointerBoundary = validateContainedPath(worktree, pointer, {
     allowMissing: true,
     rejectSymlinks: true,
@@ -807,16 +798,15 @@ export function latestActiveRunState(worktree) {
       if (id) {
         const pointed = readRunStateJsonQuiet(worktree, id);
         if (pointed && !TERMINAL_RUN_STATES.has(pointed.state)) return pointed;
+        if (pointed) terminalPointerId = id;
       }
     } catch {
       /* fall through to recency scan */
     }
   }
-  const ids = listRunIds(worktree);
   let best = null;
-  for (const id of ids) {
-    const s = readRunStateJsonQuiet(worktree, id);
-    if (!s || TERMINAL_RUN_STATES.has(s.state)) continue;
+  for (const s of runStateCandidates(worktree, terminalPointerId)) {
+    if (TERMINAL_RUN_STATES.has(s.state)) continue;
     if (
       !best ||
       recencyMs(s) > recencyMs(best) ||
