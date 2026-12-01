@@ -47,15 +47,22 @@ test("a repository the run created itself is not treated as existing", () => {
   assert.ok(decision.reasons.includes("COMPACT_ELIGIBLE"));
 });
 
-test("git-less unclassified work is direct and keeps a five-line session plan", () => {
-  const decision = selectFastPath({}, { workspace: { repo_history: false, test_suite: true } });
+test("git-less unclassified work stays standard by default; explicit direct keeps five-line session plan", () => {
+  const std = selectFastPath({}, { workspace: { repo_history: false, test_suite: true } });
+  assert.equal(std.mode, "standard");
+  assert.ok(std.reasons.includes("UNCLASSIFIED_REQUIRES_STANDARD"));
+
+  const decision = selectFastPath(
+    { execution_mode: "direct" },
+    { workspace: { repo_history: false, test_suite: true } },
+  );
   assert.equal(decision.mode, "direct");
   assert.equal(decision.plan_file, false);
   assert.equal(decision.plan_advisor, false);
   assert.equal(decision.worktree, false);
   assert.equal(decision.branch, false);
   assert.equal(sessionPlanLines(decision.session_plan).length, 5);
-  assert.ok(decision.reasons.includes("NO_REPO_HISTORY"));
+  assert.ok(decision.reasons.includes("EXPLICIT_DIRECT"));
 });
 
 test("three files and 120 lines with history and tests stay standard", () => {
@@ -107,22 +114,27 @@ test("a safety signal stays standard even when there is no test suite", () => {
   assert.ok(decision.reasons.includes("ESCALATE_SIGNAL"));
 });
 
-test("no repository history selects direct", () => {
+test("no repository history selects direct when explicit compact or direct, otherwise stays standard without compact evidence", () => {
   const decision = selectFastPath(
-    { files_changed: 3, estimated_lines: 120 },
+    { files_changed: 3, estimated_lines: 120, planning_mode: "compact" },
     { workspace: { repo_history: false, test_suite: true } },
   );
   assert.equal(decision.mode, "direct");
   assert.ok(decision.reasons.includes("NO_REPO_HISTORY"));
+
+  const unproved = selectFastPath(
+    { files_changed: 3, estimated_lines: 120 },
+    { workspace: { repo_history: false, test_suite: true } },
+  );
+  assert.equal(unproved.mode, "standard");
 });
 
-test("no test suite selects direct when the change is within the compact size", () => {
+test("no test suite stays standard so independent reviewer QA runs unless explicitly direct", () => {
   const decision = selectFastPath(
     { files_changed: 2, estimated_lines: 40 },
     { workspace: { test_suite: false } },
   );
-  assert.equal(decision.mode, "direct");
-  assert.ok(decision.reasons.includes("NO_TEST_SUITE"));
+  assert.equal(decision.mode, "standard");
 });
 
 test("an oversized change stays standard even without tests", () => {

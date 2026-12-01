@@ -126,9 +126,9 @@ test("an implementer timeout redispatches once and then blocks", () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test("review rounds default to one and rise to two for HIGH risk", () => {
-  assert.equal(resolveMaxReviewRounds({}), 1);
-  assert.equal(resolveMaxReviewRounds({ impact: { risk: "HIGH" } }), 2);
+test("review rounds default to two and rise to three for HIGH risk", () => {
+  assert.equal(resolveMaxReviewRounds({}), 2);
+  assert.equal(resolveMaxReviewRounds({ impact: { risk: "HIGH" } }), 3);
   assert.equal(resolveMaxReviewRounds({ max_review_rounds: 4 }), 4);
   assert.equal(
     resolveMaxReviewRounds({ impact: { risk: "LOW" }, max_review_rounds: 0 }),

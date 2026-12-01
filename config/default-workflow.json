@@ -40,10 +40,10 @@
   "agentCallsPerTask": {
     "implementer": 1,
     "reviewer": 1,
-    "fixLoopExtra": 2
+    "fixLoopExtra": 4
   },
   "fastPath": true,
-  "maxReviewRounds": 1,
-  "maxReviewRoundsHigh": 2,
+  "maxReviewRounds": 2,
+  "maxReviewRoundsHigh": 3,
   "advisorParallel": true
 }

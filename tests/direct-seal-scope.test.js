@@ -206,7 +206,7 @@ test("the CLI refuses an out-of-scope direct edit with DIRECT_SCOPE_DRIFT and re
     fs.writeFileSync(path.join(root, "src", "app.js"), "export const value = 1;\n");
     fs.writeFileSync(path.join(root, "src", "other.js"), "export const other = 1;\n");
 
-    const init = run(["init", "--run-id", "scope-cli"]);
+    const init = run(["init", "--direct", "--run-id", "scope-cli"]);
     assert.equal(init.status, 0, init.stderr);
     assert.equal(run(["transition", "--run-id", "scope-cli", "--to", "BRAINSTORMING"]).status, 0);
     const implementing = run([

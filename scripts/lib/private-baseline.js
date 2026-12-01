@@ -751,7 +751,7 @@ export function sealDirectSelfEdit(worktree, options = {}) {
       "direct seal refused: this workspace has no private baseline created by this run. Nexus commits only into the baseline it created; an existing repository stays on the standard pipeline. Nothing was committed.",
     );
   }
-  const allowed = normalizeAllowedFiles(options.allowedFiles);
+  const allowed = normalizeAllowedFiles(options.allowedFiles, root);
   const sealed = sealedCommits(marker);
   const expectedHead = sealed.length > 0 ? sealed[sealed.length - 1] : marker.commit;
   const head = run(gitBin, ["rev-parse", "HEAD"], root, env);

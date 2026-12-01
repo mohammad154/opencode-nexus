@@ -43,7 +43,7 @@ const directState = {
 
 test("selectFastPath marks direct mode as single-agent with no edit cap", () => {
   const decision = selectFastPath(
-    {},
+    { execution_mode: "direct" },
     { workspace: { repo_history: false, test_suite: false } },
   );
   assert.equal(decision.mode, "direct");

@@ -40,8 +40,8 @@ function git(dir, args) {
   assert.equal(result.status, 0, result.stderr);
 }
 
-function initRun(dir, runId = RUN_ID) {
-  const result = spawnSync(process.execPath, [nexusBin, "run", "init", "--run-id", runId], {
+function initRun(dir, runId = RUN_ID, extraArgs = []) {
+  const result = spawnSync(process.execPath, [nexusBin, "run", "init", "--run-id", runId, ...extraArgs], {
     cwd: dir,
     encoding: "utf8",
     env: { ...process.env, NEXUS_WORKTREE: dir },
@@ -70,7 +70,7 @@ function directWorkspace() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-forgery-direct-"));
   fs.mkdirSync(path.join(dir, "src"));
   fs.writeFileSync(path.join(dir, "src", "app.js"), "export const app = 1;\n");
-  initRun(dir, "direct-1");
+  initRun(dir, "direct-1", ["--direct"]);
   assert.equal(readState(dir, "direct-1").fast_path.mode, "direct", "fixture must be a direct run");
   return dir;
 }

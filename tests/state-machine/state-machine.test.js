@@ -413,7 +413,7 @@ test("REQUEST_CHANGES remediation attempts are persisted and capped per unit", (
   assert.equal(first.state.fix_loop_attempts["unit-1"], 1);
 
   const exhausted = canTransition(
-    { ...state, fix_loop_attempts: { "unit-1": 1 } },
+    { ...state, fix_loop_attempts: { "unit-1": 2 } },
     "TASK_IMPACT_READY",
     evidence,
   );
@@ -424,19 +424,19 @@ test("REQUEST_CHANGES remediation attempts are persisted and capped per unit", (
     {
       ...state,
       impact: { risk: "HIGH" },
-      fix_loop_attempts: { "unit-1": 1 },
+      fix_loop_attempts: { "unit-1": 2 },
     },
     "TASK_IMPACT_READY",
     evidence,
     providers,
   );
   assert.equal(high.ok, true, JSON.stringify(high.errors));
-  assert.equal(high.state.fix_loop_attempts["unit-1"], 2);
+  assert.equal(high.state.fix_loop_attempts["unit-1"], 3);
   const highExhausted = canTransition(
     {
       ...state,
       impact: { risk: "HIGH" },
-      fix_loop_attempts: { "unit-1": 2 },
+      fix_loop_attempts: { "unit-1": 3 },
     },
     "TASK_IMPACT_READY",
     evidence,

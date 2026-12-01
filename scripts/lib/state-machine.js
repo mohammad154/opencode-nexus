@@ -1898,7 +1898,7 @@ export function canTransition(state, to, ctx = {}) {
       if (raw || !seal?.commit || !Array.isArray(seal.files)) {
         errors.push("direct VERIFYING requires the CLI-measured direct seal and its file list");
       } else {
-        const allowed = normalizeAllowedFiles(state.allowed_files);
+        const allowed = normalizeAllowedFiles(state.allowed_files, ctx.worktree || state.worktree);
         const extras = outOfScopePaths(seal.files, allowed);
         if (!allowed.length || extras.length) {
           errors.push(`direct VERIFYING exceeded the approved scope (${extras.join(", ")})`);

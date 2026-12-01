@@ -123,3 +123,64 @@ test("orchestrator bash allows safe test runners and auto-approves direct-mode s
   assert.equal(replies.length, 1);
   assert.equal(replies[0].body.response, "once");
 });
+
+test("normalizeAllowedFiles accepts worktree-contained absolute paths and rejects escapes", async () => {
+  const { normalizeAllowedFiles } = await import("../../scripts/lib/direct-scope.js");
+  assert.deepEqual(
+    normalizeAllowedFiles(["/app/results.txt", "/etc/passwd", "src/main.py"], "/app"),
+    ["results.txt", "src/main.py"],
+  );
+});
+
+test("reviewer and plan-advisor allow black-box QA python/node/bun probes while blocking destructive commands", async () => {
+  const { assessToolEdit } = await import("../../scripts/lib/orchestrator-edit.js");
+  for (const agent of ["reviewer", "plan-advisor"]) {
+    assert.equal(
+      assessToolEdit({
+        agent,
+        worktree: "/app",
+        input: { tool: "bash" },
+        args: { command: 'python3 -c "import json; print(1)"' },
+      })?.ok,
+      true,
+      `${agent} should allow python3 QA probes`,
+    );
+    assert.equal(
+      assessToolEdit({
+        agent,
+        worktree: "/app",
+        input: { tool: "bash" },
+        args: { command: "rm -rf /app/src" },
+      })?.ok,
+      false,
+      `${agent} must deny rm`,
+    );
+  }
+});
+
+test("nexus run init defaults unclassified git-less workspaces to standard, while --direct selects direct", () => {
+  const root1 = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-init-std-"));
+  const root2 = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-init-dir-"));
+  try {
+    fs.writeFileSync(path.join(root1, "app.py"), "print(1)\n");
+    const std = spawnSync(process.execPath, [runCli, "init", "--run-id", "std-run"], {
+      cwd: root1,
+      env: { ...process.env, NEXUS_WORKTREE: root1 },
+      encoding: "utf8",
+    });
+    assert.equal(std.status, 0, std.stderr);
+    assert.equal(JSON.parse(std.stdout).state.fast_path.mode, "standard");
+
+    fs.writeFileSync(path.join(root2, "app.py"), "print(1)\n");
+    const dir = spawnSync(process.execPath, [runCli, "init", "--run-id", "dir-run", "--direct"], {
+      cwd: root2,
+      env: { ...process.env, NEXUS_WORKTREE: root2 },
+      encoding: "utf8",
+    });
+    assert.equal(dir.status, 0, dir.stderr);
+    assert.equal(JSON.parse(dir.stdout).state.fast_path.mode, "direct");
+  } finally {
+    fs.rmSync(root1, { recursive: true, force: true });
+    fs.rmSync(root2, { recursive: true, force: true });
+  }
+});

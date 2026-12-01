@@ -77,7 +77,7 @@ function buildCompactRouter() {
     "Invariants: (1) direct = five-line plan, no PLAN.md/advisor/branch/child agents (2) fresh pre-impact before standard implementer (3) standard reviewer APPROVED; direct self-reviews after 2nd failure or HIGH risk.",
     "State: active-run/state.json, not CONTEXT.md. Never reset/clean/delete files or read Nexus internals — use `nexus run handoff-template --role <role>` if a schema fails.",
     "Commands: nexus project-init | nexus advance | nexus next | nexus run ... | nexus impact ... | nexus estimate ...",
-    "Standard: drive gates with `nexus advance`. Direct (`fast_path.mode=direct`, ignoring state `execution_mode`): sole agent — edit, run checks, `VERIFYING` → `nexus verify` → `FINAL_VERIFYING` → `COMPLETED` (if `REVIEWING`, pass `{\"self_review\":\"...\"}` to `FINAL_VERIFYING`).",
+    "Standard (default): drive gates with `nexus advance` (`implementer` codes+tests, `reviewer` runs black-box QA). Direct (`fast_path.mode=direct`, ignoring state `execution_mode`): sole agent — edit, run checks, `VERIFYING` → `nexus verify` → `FINAL_VERIFYING` → `COMPLETED` (if `REVIEWING`, pass `{\"self_review\":\"...\"}`). Prototype big tasks via scripts instead of long mental reasoning.",
     "Roster: orchestrator/implementer/reviewer (standard); plan-advisor (planning only).",
     "Lifecycle: CREATED → BRAINSTORMING ↔ WAITING_FOR_USER → PLANNED → TASK_IMPACT_READY → IMPLEMENTING → VERIFYING → REVIEWING → FINAL_REVIEWING → FINAL_VERIFYING → COMPLETED.",
     "</EXTREMELY_IMPORTANT>",
@@ -380,7 +380,7 @@ export const NexusPlugin = async ({ worktree, directory = worktree, client } = {
         decision?.reason === "direct-edit" && runState?.state === "IMPLEMENTING" &&
         sessionID && input.callID && ["edit", "write", "apply_patch"].includes(tool)
       ) {
-        const allowed = normalizeAllowedFiles(runState.allowed_files);
+        const allowed = normalizeAllowedFiles(runState.allowed_files, worktree);
         const files = collectEditTargets(args).map(({ filePath }) => path.resolve(directory, filePath));
         const paths = files.map((file) => path.relative(worktree, file).split(path.sep).join("/"));
         if (!outOfScopePaths(paths, allowed).length && files.every((file) =>

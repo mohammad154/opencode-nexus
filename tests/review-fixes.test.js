@@ -314,7 +314,7 @@ test("M8 budgets and review rounds come from config, and two failures request re
   assert.equal(budgets.implementer, 1234);
   assert.equal(budgets.reviewer, 5678);
   assert.equal(budgets["plan-advisor"], 5 * 60 * 1000);
-  assert.equal(resolveMaxReviewRounds({ max_review_rounds: null }, {}, { NEXUS_MAX_REVIEW_ROUNDS: "" }), 1);
+  assert.equal(resolveMaxReviewRounds({ max_review_rounds: null }, {}, { NEXUS_MAX_REVIEW_ROUNDS: "" }), 2);
   let state = {
     fast_path: { mode: "direct", enabled: true, check_failures: 0 },
   };
@@ -325,9 +325,9 @@ test("M8 budgets and review rounds come from config, and two failures request re
 });
 
 test("M9 empty and null review-round settings stay at the default", () => {
-  assert.equal(resolveMaxReviewRounds({ max_review_rounds: "" }), 1);
-  assert.equal(resolveMaxReviewRounds({ max_review_rounds: null }), 1);
-  assert.equal(resolveMaxReviewRounds({}, {}, { NEXUS_MAX_REVIEW_ROUNDS: "" }), 1);
+  assert.equal(resolveMaxReviewRounds({ max_review_rounds: "" }), 2);
+  assert.equal(resolveMaxReviewRounds({ max_review_rounds: null }), 2);
+  assert.equal(resolveMaxReviewRounds({}, {}, { NEXUS_MAX_REVIEW_ROUNDS: "" }), 2);
 });
 
 test("H2 direct IMPLEMENTING refuses an oversized file list", () => {

@@ -79,6 +79,8 @@ Requirements:
   are development evidence, not authorization: Nexus does not treat them as
   verification.
 - Use one planned evidence path per acceptance criterion. Before writing the handoff, verify every constraint, boundary condition, numerical threshold, and exact output file/format from the user's request — not only your own unit tests.
+- On algorithmic, geometry, optimization, or numerical tasks, write and execute small prototype/verification scripts early instead of trying to solve the entire problem mentally before coding.
+- If the repository has no pre-existing test suite (`package.json` `"test"` or `pytest`), add a clean deterministic verification test file within your `allowed_files` so `nexus verify` can execute and seal real checks.
 - Distinguish hard blockers from solvable engineering problems: only report `BLOCKED` for missing required user approval, missing external credentials/secrets, or an explicitly impossible/contradictory requirement. If an exact restoration or ideal baseline is unavailable on a data-recovery, numerical, or heuristic task, implement the best-effort solution that satisfies the observable constraints instead of stopping early.
 - Stay on the assigned feature branch / worktree; never commit to base.
 - In a **lane** (`nexus lane start`) you work in an isolated worktree at the

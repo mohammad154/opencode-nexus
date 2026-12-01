@@ -240,6 +240,8 @@ export function selectFastPath(input = {}, options = {}) {
   const noTests = tests === false;
   const unclassified = !hasSize && !risk && signals.length === 0 && explicit == null;
   const compactAggressive = compactFastPathMode(options);
+  const directFlag = String((options.env || process.env).NEXUS_FAST_PATH ?? "").trim().toLowerCase() === "direct";
+  const explicitDirect = input.execution_mode === "direct" || input.fast_path === true || directFlag;
   const reasons = [];
   let mode = "standard";
 
@@ -271,18 +273,18 @@ export function selectFastPath(input = {}, options = {}) {
   } else if (history === true) {
     mode = "standard";
     reasons.push("EXISTING_REPO_HISTORY");
+  } else if (explicitDirect) {
+    mode = "direct";
+    reasons.push("EXPLICIT_DIRECT");
   } else if (compact.eligible) {
     mode = "direct";
     reasons.push("COMPACT_ELIGIBLE", ...compact.reason_codes);
-  } else if (noHistory) {
-    mode = "direct";
-    reasons.push("NO_REPO_HISTORY");
-  } else if (noTests) {
-    mode = "direct";
-    reasons.push("NO_TEST_SUITE");
   } else if (unclassified) {
     mode = "standard";
     reasons.push("UNCLASSIFIED_REQUIRES_STANDARD");
+  } else if (explicit === "compact" && noHistory) {
+    mode = "direct";
+    reasons.push("NO_REPO_HISTORY");
   } else if (explicit === "standard") {
     mode = "standard";
     reasons.push("EXPLICIT_STANDARD_KEPT");
@@ -351,11 +353,17 @@ export function sessionPlanLines(value) {
     .filter(Boolean);
 }
 
-function safeAllowedFiles(value) {
+function safeAllowedFiles(value, worktree = null) {
   if (!Array.isArray(value)) return [];
+  const root = worktree ? path.resolve(worktree) : null;
   return value.filter((file) => {
     if (typeof file !== "string" || !file.trim()) return false;
-    const parts = file.replace(/\\/g, "/").split("/");
+    let candidate = file.trim().replace(/\\/g, "/");
+    if (root && (path.isAbsolute(candidate) || /^[A-Za-z]:/.test(candidate))) {
+      candidate = path.relative(root, path.resolve(candidate)).replace(/\\/g, "/");
+      if (!candidate || candidate.startsWith("..") || path.isAbsolute(candidate)) return false;
+    }
+    const parts = candidate.split("/");
     return !parts.includes("..");
   });
 }
@@ -458,7 +466,7 @@ export function directImplementErrors(state = {}, ctx = {}) {
       "direct IMPLEMENTING requires a session_plan of 1 to 8 lines and does not read PLAN.md",
     );
   }
-  const allowed = safeAllowedFiles(ctx.allowed_files || state.allowed_files);
+  const allowed = safeAllowedFiles(ctx.allowed_files || state.allowed_files, ctx.worktree || state.worktree);
   if (allowed.length === 0) {
     errors.push("direct IMPLEMENTING requires non-empty allowed_files inside the worktree");
   }

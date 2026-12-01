@@ -110,7 +110,7 @@ export function noAutomatedCheckEvidence(worktree, state = {}, options = {}) {
     return refusal("NO_SEALED_DIRECT_EDIT", "the sealed direct edit changed no files, so there is nothing to verify");
   }
 
-  const allowed = normalizeAllowedFiles(state.allowed_files);
+  const allowed = normalizeAllowedFiles(state.allowed_files, root);
   if (allowed.length === 0) {
     return refusal("SCOPE_UNVERIFIED", "the run recorded no allowed_files, so the edit scope cannot be proven");
   }

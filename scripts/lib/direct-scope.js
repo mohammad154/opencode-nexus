@@ -16,12 +16,17 @@ function isContainedRelative(value) {
   return !value.split("/").includes("..") && !path.posix.isAbsolute(value);
 }
 
-export function normalizeAllowedFiles(list) {
+export function normalizeAllowedFiles(list, worktree = null) {
   if (!Array.isArray(list)) return [];
+  const root = worktree ? path.resolve(worktree) : null;
   const out = new Set();
   for (const file of list) {
     if (typeof file !== "string") continue;
-    const value = normalizeScopePath(file);
+    let raw = file.trim();
+    if (root && (path.isAbsolute(raw) || /^[A-Za-z]:/.test(raw))) {
+      raw = path.relative(root, path.resolve(raw));
+    }
+    const value = normalizeScopePath(raw);
     if (isContainedRelative(value)) out.add(value);
   }
   return [...out];

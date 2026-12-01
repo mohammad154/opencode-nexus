@@ -44,7 +44,7 @@ test("direct mode reaches COMPLETED through nexus verify", { timeout: 180000 }, 
     fs.mkdirSync(path.join(root, "src"));
     fs.writeFileSync(path.join(root, "src", "app.js"), "export const value = 1;\n");
 
-    const init = run(root, ["init", "--run-id", "direct-e2e"], env);
+    const init = run(root, ["init", "--run-id", "direct-e2e", "--direct"], env);
     assert.equal(init.status, 0, init.stderr);
     const initialized = JSON.parse(init.stdout);
     assert.equal(initialized.state.fast_path.mode, "direct");

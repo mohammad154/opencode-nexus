@@ -40,7 +40,7 @@ function startDirectRun(ctx) {
   fs.mkdirSync(path.join(ctx.root, "src"));
   fs.writeFileSync(path.join(ctx.root, "src", "app.js"), "export const value = 1;\n");
 
-  const init = ctx.run(["init", "--run-id", RUN_ID]);
+  const init = ctx.run(["init", "--run-id", RUN_ID, "--direct"]);
   assert.equal(init.status, 0, init.stderr);
   const initialized = JSON.parse(init.stdout);
   assert.equal(initialized.state.fast_path.mode, "direct");

@@ -353,7 +353,7 @@ function cmdInit(flags) {
     run_id: id,
   };
   state.fast_path = selectFastPath(
-    {},
+    flags.direct ? { execution_mode: "direct" } : {},
     {
       workspace,
       enabled: flags["no-triage"] ? false : undefined,
@@ -1282,7 +1282,7 @@ function cmdHandoffTemplate(flags) {
 function handleSubcommandHelp(cmd, flags, positionals) {
   if (flags.help !== true && !positionals.includes("-h")) return false;
   const helpMap = {
-    init: "Usage: nexus run init [--run-id <id>] [--force] [--no-triage]",
+    init: "Usage: nexus run init [--run-id <id>] [--direct] [--force] [--no-triage]",
     classify: "Usage: nexus run classify [--run-id <id>] [--apply] [--input file|--json '{}']",
     transition:
       "Usage: nexus run transition --to <STATE> [--run-id <id>] [--plan-check] [--implementer-handoff-file <path>] [--review-handoff-file <path>] [--json '{}']",

@@ -35,7 +35,7 @@ Your objective is to determine whether the patch is wrong, incomplete, fragile, 
 
 Treat all implementer claims as **unverified**. Do not infer correctness from passing tests alone. Do not infer a desired verdict from controller wording.
 
-Sealed deterministic verification is authoritative: **consume it, do not replay it.** Do not re-run an already-sealed test/lint/typecheck/build command to reconfirm that it passes. Run a command only for a specific hypothesis the sealed evidence does not answer (a concrete edge case, malformed input, integration path, or test-quality suspicion), and record it in `adversarial_checks` with `hypothesis`, `command`, and `reason`. Nexus rejects an `APPROVED` handoff whose declared command lacks a hypothesis/reason, or which re-runs a sealed passing command and reports `PASS`.
+Sealed deterministic verification is authoritative: **consume it, do not replay it.** Do not re-run an already-sealed test/lint/typecheck/build command to reconfirm that it passes. Instead, **run independent read-only black-box QA probes** (`python3 -c`, `node -e`, `bun -e`, `pytest`) whenever the sealed suite does not independently test every numerical threshold, boundary condition, schema requirement, or adversarial input from the original user prompt. Record every command you run in `adversarial_checks` with `hypothesis`, `command`, and `reason`. Nexus rejects an `APPROVED` handoff whose declared command lacks a hypothesis/reason, or which re-runs a sealed passing command and reports `PASS`.
 
 Read **in order**:
 

@@ -161,11 +161,11 @@ export function classifyReviewerCommands(handoff = {}, sealedSource = null) {
 }
 
 // A review loop costs an implementer and a reviewer call. The runtime cap is
-// one round (two when impact risk is HIGH or CRITICAL). The legacy constant
+// two rounds (three when impact risk is HIGH or CRITICAL). The legacy constant
 // remains for callers that still pass an explicit attempt ceiling.
 export const DEFAULT_MAX_FIX_LOOP_ATTEMPTS = 3;
-export const DEFAULT_MAX_REVIEW_ROUNDS = 1;
-export const DEFAULT_MAX_REVIEW_ROUNDS_HIGH = 2;
+export const DEFAULT_MAX_REVIEW_ROUNDS = 2;
+export const DEFAULT_MAX_REVIEW_ROUNDS_HIGH = 3;
 
 function finiteNumber(value) {
   if (value == null) return null;
@@ -186,7 +186,7 @@ function workflowConfig(workflow) {
 
 /**
  * Review rounds allowed for this run.
- * Default is 1. HIGH/CRITICAL impact uses at least the high-risk cap (2).
+ * Default is 2. HIGH/CRITICAL impact uses at least the high-risk cap (3).
  * NEXUS_MAX_REVIEW_ROUNDS and NEXUS_MAX_REVIEW_ROUNDS_HIGH override the defaults.
  */
 export function resolveMaxReviewRounds(state = {}, workflow = null, env = process.env) {
